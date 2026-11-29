@@ -31,6 +31,12 @@ func main() {
 		switch os.Args[1] {
 		case "healthcheck":
 			os.Exit(healthcheck())
+		case "announce":
+			if err := announce(); err != nil {
+				fmt.Fprintln(os.Stderr, "hisab-bot:", err)
+				os.Exit(1)
+			}
+			return
 		case "version", "-v", "--version":
 			fmt.Println(version)
 			return
