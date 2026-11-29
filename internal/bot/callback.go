@@ -112,7 +112,7 @@ func (b *Bot) handleCallback(ctx context.Context, m *store.Member, st *uiState, 
 	// Rule 3: a button on any message but the current one is stale. It never
 	// acts: the old message goes away and the current screen is shown again.
 	if q.Message.MessageID != st.Msg {
-		cb.say("این منو قدیمیه")
+		cb.say(toastStaleMenu)
 		b.del(ctx, m.ChatID, q.Message.MessageID)
 		b.reshow(ctx, m, st, "")
 		return
@@ -121,7 +121,7 @@ func (b *Bot) handleCallback(ctx context.Context, m *store.Member, st *uiState, 
 	// A row from before screens had ids (or lost state): whatever this message
 	// shows, its buttons are not trusted. The main menu takes its place.
 	if st.Screen == "" {
-		cb.say("این منو قدیمیه")
+		cb.say(toastStaleMenu)
 		b.toHome(ctx, m, st, false)
 		return
 	}
@@ -129,7 +129,7 @@ func (b *Bot) handleCallback(ctx context.Context, m *store.Member, st *uiState, 
 	cmd, args, ok := splitCallback(q.Data)
 	if !ok {
 		b.log.Warn("malformed callback", "member", m.Key)
-		cb.say("⛔️ نامعتبر")
+		cb.say(toastInvalid)
 		return
 	}
 	b.touch(st)
@@ -200,26 +200,26 @@ func (b *Bot) onNav(ctx context.Context, m *store.Member, st *uiState, args []st
 	}
 	def, known := screenDefs[screen]
 	if !known || def.noNav {
-		cb.say("⛔️ نامعتبر")
+		cb.say(toastInvalid)
 		return
 	}
 	switch def.arg {
 	case argNone:
 		if arg != "" {
-			cb.say("⛔️ نامعتبر")
+			cb.say(toastInvalid)
 			return
 		}
 	case argMember:
 		// The pair is (presser, arg): it must be somebody else, and a member.
 		if !b.isOther(m.Key, arg) {
 			b.log.Warn("nav with a bad member", "member", m.Key, "screen", screen)
-			cb.say("⛔️ نامعتبر")
+			cb.say(toastInvalid)
 			return
 		}
 	case argOptMember:
 		if arg != "" && !b.isOther(m.Key, arg) {
 			b.log.Warn("nav with a bad member", "member", m.Key, "screen", screen)
-			cb.say("⛔️ نامعتبر")
+			cb.say(toastInvalid)
 			return
 		}
 	}
@@ -228,17 +228,17 @@ func (b *Bot) onNav(ctx context.Context, m *store.Member, st *uiState, args []st
 	switch screen {
 	case scAddWho:
 		if st.Flow == nil || st.Flow.Type == "" {
-			cb.say("⛔️ نامعتبر")
+			cb.say(toastInvalid)
 			return
 		}
 	case scAddAmount:
 		if !b.flowHasParty(m, st.Flow) {
-			cb.say("⛔️ نامعتبر")
+			cb.say(toastInvalid)
 			return
 		}
 	case scAddReason:
 		if st.Flow == nil || st.Flow.Amount <= 0 {
-			cb.say("⛔️ نامعتبر")
+			cb.say(toastInvalid)
 			return
 		}
 	}
@@ -254,17 +254,17 @@ func (b *Bot) onNav(ctx context.Context, m *store.Member, st *uiState, args []st
 	if screen == scBalSettle {
 		n, err := b.st.NetBalance(m.Key, arg)
 		if err != nil {
-			cb.say("خطای داخلی")
+			cb.say(toastInternal)
 			return
 		}
 		if n == 0 {
-			cb.say("حسابی بین شما باز نیست ✅")
+			cb.say(toastNoOpenPair)
 			screen, arg = scBal, ""
 		} else {
 			id, err := b.putDraft(m.Key, m.ChatID, payload{Kind: kindSettle, Settle: map[string]int64{arg: n}})
 			if err != nil {
 				b.log.Error("draft failed", "err", err.Error())
-				cb.say("خطای داخلی")
+				cb.say(toastInternal)
 				return
 			}
 			st.Pending = id
@@ -278,7 +278,7 @@ func (b *Bot) onNav(ctx context.Context, m *store.Member, st *uiState, args []st
 
 // expired is what a press on a spent, expired or vanished card gets (§5 rule 8).
 func (b *Bot) expired(ctx context.Context, m *store.Member, st *uiState, cb *cbCtx) {
-	cb.say("این مورد منقضی شده")
+	cb.say(toastExpired)
 	b.toHome(ctx, m, st, false)
 }
 
@@ -289,7 +289,7 @@ func (b *Bot) ownCard(ctx context.Context, m *store.Member, st *uiState, id stri
 	_, p, f := b.liveDraft(m, id)
 	switch f {
 	case draftForeign:
-		cb.say("⛔️ نامعتبر")
+		cb.say(toastInvalid)
 		return nil, false
 	case draftGone:
 		b.expired(ctx, m, st, cb)
@@ -297,7 +297,7 @@ func (b *Bot) ownCard(ctx context.Context, m *store.Member, st *uiState, id stri
 	}
 	if id != st.Pending {
 		// A draft of mine, but not the card in front of me: never act on it.
-		cb.say("⛔️ نامعتبر")
+		cb.say(toastInvalid)
 		return nil, false
 	}
 	return p, true
@@ -309,14 +309,14 @@ func (b *Bot) onOK(ctx context.Context, m *store.Member, st *uiState, id string,
 		return
 	}
 	if p.Kind != kindAdd && p.Kind != kindSettle {
-		cb.say("⛔️ نامعتبر")
+		cb.say(toastInvalid)
 		return
 	}
-	// The idempotency gate: only the first press of «✅ تایید» gets the draft.
+	// The idempotency gate: only the first press of «تایید» gets the draft.
 	d, err := b.st.ConsumeDraft(id, m.Key)
 	if err != nil {
 		b.log.Error("draft consume failed", "err", err.Error())
-		cb.say("خطای داخلی")
+		cb.say(toastInternal)
 		return
 	}
 	if d == nil {
@@ -335,7 +335,7 @@ func (b *Bot) onNo(ctx context.Context, m *store.Member, st *uiState, id string,
 	if _, ok := b.ownCard(ctx, m, st, id, cb); !ok {
 		return
 	}
-	cb.say("لغو شد")
+	cb.say(toastCancelled)
 	b.toHome(ctx, m, st, true)
 }
 
@@ -347,13 +347,13 @@ func (b *Bot) onOption(ctx context.Context, m *store.Member, st *uiState, id str
 		return
 	}
 	if p.Kind != kindClar || p.Clar == nil {
-		cb.say("⛔️ نامعتبر")
+		cb.say(toastInvalid)
 		return
 	}
 	next, note, err := b.resolveOption(m, p.Clar, idx)
 	if err != nil {
 		b.log.Warn("clarification option rejected", "member", m.Key, "err", err.Error())
-		cb.say("⛔️ نامعتبر")
+		cb.say(toastInvalid)
 		return
 	}
 	if d, err := b.st.ConsumeDraft(id, m.Key); err != nil || d == nil {
@@ -370,7 +370,7 @@ func (b *Bot) onOption(ctx context.Context, m *store.Member, st *uiState, id str
 	nid, err := b.putDraft(m.Key, m.ChatID, *next)
 	if err != nil {
 		b.log.Error("draft failed", "err", err.Error())
-		cb.say("خطای داخلی")
+		cb.say(toastInternal)
 		b.toHome(ctx, m, st, false)
 		return
 	}
@@ -403,7 +403,7 @@ func (b *Bot) resolveOption(m *store.Member, c *clarData, idx int) (*payload, st
 		}
 		nets := b.openNets(me, []string{c.Keys[idx]})
 		if len(nets) == 0 {
-			return nil, "حسابی بین شما باز نیست ✅", nil
+			return nil, noticeNoOpenPair, nil
 		}
 		return &payload{Kind: kindSettle, Settle: nets}, "", nil
 

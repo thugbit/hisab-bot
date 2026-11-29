@@ -302,6 +302,8 @@ func findNearestMemberTok(toks []tok, a amountOcc, used []bool, senderIdx int) i
 // isReasonToken reports whether a token survives into the reason (§8.5).
 func isReasonToken(t tok) bool {
 	switch t.kind {
+	case tkReason:
+		return true
 	case tkMember, tkSelf, tkDirToMe, tkPrepTo, tkPrepFrom, tkPrepFor, tkPrepWith,
 		tkConj, tkSplit, tkExclude, tkPerPerson, tkSettlePhrase, tkVerb,
 		tkCommand, tkQuestion, tkNegation, tkUnit:
@@ -315,11 +317,33 @@ func isReasonToken(t tok) bool {
 
 // reasonText slices the user's original spelling for the reason (§8.5).
 // It keeps the first and last surviving token's span so counts like «۲ تا
-// پیتزا» stay verbatim, trims, collapses whitespace and caps at 40 runes.
+// پیتزا» stay verbatim, trims and collapses whitespace. An opaque reason
+// clause (tkReason) is its own piece: words before it keep today's
+// first-to-last span, the clause follows verbatim, and the introducer word
+// that opened it is never part of either. The result is capped by capReason.
 func reasonText(raw string, toks []tok, lo, hi int) string {
+	var parts []string
 	first, last := -1, -1
+	span := func(a, b int) {
+		if a < 0 || b < a || b >= len(toks) {
+			return
+		}
+		s, e := toks[a].start, toks[b].end
+		if s < 0 || e > len(raw) || s >= e {
+			return
+		}
+		if p := collapseSpace(raw[s:e]); p != "" {
+			parts = append(parts, p)
+		}
+	}
 	for i := lo; i < hi && i < len(toks); i++ {
 		if !isReasonToken(toks[i]) {
+			continue
+		}
+		if toks[i].kind == tkReason {
+			span(first, last)
+			first, last = -1, -1
+			span(i, i)
 			continue
 		}
 		if first < 0 {
@@ -327,18 +351,28 @@ func reasonText(raw string, toks []tok, lo, hi int) string {
 		}
 		last = i
 	}
-	if first < 0 {
-		return ""
+	span(first, last)
+	return capReason(strings.Join(parts, " "))
+}
+
+// capReason limits a reason to maxReasonLen runes. A longer text is cut at
+// the last word boundary that leaves room for «…» (so the result is never
+// longer than the cap); a single unbroken word is cut hard.
+func capReason(s string) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= maxReasonLen {
+		return s
 	}
-	s, e := toks[first].start, toks[last].end
-	if s < 0 || e > len(raw) || s >= e {
-		return ""
+	limit := maxReasonLen - 1 // room for the ellipsis
+	cut := limit
+	for i := limit; i > 0; i-- {
+		if r[i] == ' ' {
+			cut = i
+			break
+		}
 	}
-	out := collapseSpace(raw[s:e])
-	if r := []rune(out); len(r) > maxReasonLen {
-		out = string(r[:maxReasonLen])
-	}
-	return strings.TrimSpace(out)
+	return strings.TrimSpace(string(r[:cut])) + "…"
 }
 
 // collapseSpace trims and collapses runs of whitespace into single spaces and

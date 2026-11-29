@@ -837,6 +837,7 @@ func phraseBases() []specBase {
 func TestSpecVariants(t *testing.T) {
 	m := testMembers()
 	bases := append(specBases(), phraseBases()...)
+	bases = append(bases, reasonBases()...)
 	cases := generateSpecVariants(bases)
 	cases = append(cases, comboCases(bases)...)
 	if len(cases) < 300 {
@@ -856,8 +857,8 @@ func TestSpecVariants(t *testing.T) {
 			assertInvariants(t, r, c.row.who(), m)
 		})
 	}
-	t.Logf("spec-derived cases: %d verbatim rows + %d phrase rows + %d generated variants",
-		len(specCorpus), len(phraseCorpus), len(cases))
+	t.Logf("spec-derived cases: %d verbatim rows + %d phrase rows + %d reason rows + %d generated variants",
+		len(specCorpus), len(phraseCorpus), len(reasonRows), len(cases))
 }
 
 // TestNoMemberSilentlyDropped: in every understood ADD from the spec-derived

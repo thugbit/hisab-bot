@@ -27,8 +27,8 @@ func TestConfirmFlow(t *testing.T) {
 		t.Fatalf("chat should hold T1 and C1: %s", dump(live))
 	}
 	c1 := live[1]
-	contains(t, c1.Text, "🧾 تایید ثبت", "بستنی", "۲۰۰٬۰۰۰", "📊 بعد از ثبت:", "عرفان: حساب صاف بود ← عرفان ۲۰۰٬۰۰۰ به تو بدهکار")
-	if got := strings.Join(c1.Labels, "|"); got != "✅ تایید|❌ لغو" {
+	contains(t, c1.Text, glyphReceipt, "تایید ثبت", "بستنی", "۲۰۰٬۰۰۰", section("بعد از ثبت"), "عرفان: حساب صاف بود ← عرفان ۲۰۰٬۰۰۰ به تو بدهکار")
+	if got := strings.Join(c1.Labels, "|"); got != btnConfirm+"|"+btnCancel {
 		t.Fatalf("card buttons = %s", got)
 	}
 	if n := h.net("erfan", "ali"); n != 0 {
@@ -43,14 +43,14 @@ func TestConfirmFlow(t *testing.T) {
 	if n := h.net("erfan", "ali"); n != 200000 {
 		t.Fatalf("erfan owes ali %d, want 200000", n)
 	}
-	if h.f.lastAnswer() != "ثبت شد ✅" {
+	if h.f.lastAnswer() != toastConfirmed {
 		t.Fatalf("toast = %q", h.f.lastAnswer())
 	}
 	menu := h.f.screen(t, ali) // exactly one message: T1 and C1 are gone
 	if menu.ID == c1.ID {
 		t.Fatal("the menu after confirming must be a fresh message")
 	}
-	contains(t, menu.Text, "🧮 حیساب بات", "🟢 عرفان ۲۰۰٬۰۰۰ تومان بهت بدهکاره")
+	contains(t, menu.Text, homeTitle, glyphOwed+" عرفان ۲۰۰٬۰۰۰ تومان بهت بدهکاره")
 	if !h.hasButton(ali, "لغو آخرین ثبت") {
 		t.Fatal("the undo button is missing right after a confirmation")
 	}
@@ -81,7 +81,7 @@ func TestCancelFlow(t *testing.T) {
 		t.Fatalf("cancel wrote %d", n)
 	}
 	menu := h.f.screen(t, ali) // T1 and C1 deleted, only the menu remains
-	contains(t, menu.Text, "🧮 حیساب بات", "✅ با هیچکس حساب باز نداری")
+	contains(t, menu.Text, homeTitle, textAllSettled)
 	if len(h.f.live(ali)) != 1 {
 		t.Fatalf("chat after cancel: %s", dump(h.f.live(ali)))
 	}
@@ -97,8 +97,8 @@ func TestUnintelligibleThenRetry(t *testing.T) {
 		t.Fatalf("chat should hold T1 and U1: %s", dump(live))
 	}
 	u1 := live[1]
-	contains(t, u1.Text, "🤔 متوجه نشدم", "دوباره بنویس، مثلاً: «عرفان به من ۲۰۰ بستنی»")
-	if got := strings.Join(u1.Labels, "|"); got != "🏠 منوی اصلی" {
+	contains(t, u1.Text, glyphUnint+" <b>متوجه نشدم</b>", "دوباره بنویس، مثلاً: «عرفان به من ۲۰۰ بستنی»")
+	if got := strings.Join(u1.Labels, "|"); got != btnHome {
 		t.Fatalf("U1 buttons = %s", got)
 	}
 
@@ -107,7 +107,7 @@ func TestUnintelligibleThenRetry(t *testing.T) {
 	if len(live) != 2 || live[0].ID != t2 {
 		t.Fatalf("after the retry the chat should hold T2 and C2 only: %s", dump(live))
 	}
-	contains(t, live[1].Text, "🧾 تایید ثبت")
+	contains(t, live[1].Text, glyphReceipt, "تایید ثبت")
 	for _, m := range live {
 		if m.ID == t1 || m.ID == u1.ID {
 			t.Fatalf("T1/U1 survived: %s", dump(live))
@@ -115,12 +115,12 @@ func TestUnintelligibleThenRetry(t *testing.T) {
 	}
 }
 
-// TestUnintelligibleHomeButton: [🏠 منوی اصلی] on U1 deletes T1 and shows the menu.
+// TestUnintelligibleHomeButton: [منوی اصلی] on U1 deletes T1 and shows the menu.
 func TestUnintelligibleHomeButton(t *testing.T) {
 	h := newHarness(t)
 	h.say(ali, "سلام")
 	h.press(ali, "منوی اصلی")
-	contains(t, h.f.screen(t, ali).Text, "🧮 حیساب بات")
+	contains(t, h.f.screen(t, ali).Text, homeTitle)
 	if len(h.f.live(ali)) != 1 {
 		t.Fatalf("T1 was not deleted: %s", dump(h.f.live(ali)))
 	}
@@ -227,7 +227,7 @@ func TestStaleButtonWithoutState(t *testing.T) {
 	if menu.ID == old.ID {
 		t.Fatal("the stale message should have been replaced")
 	}
-	contains(t, menu.Text, "🧮 حیساب بات")
+	contains(t, menu.Text, homeTitle)
 }
 
 // TestExpiredDraft is §5 rule 8: a press after 15 minutes says «این مورد منقضی
@@ -243,14 +243,14 @@ func TestExpiredDraft(t *testing.T) {
 	if h.net("erfan", "ali") != 0 {
 		t.Fatal("an expired card must not write")
 	}
-	contains(t, h.f.screen(t, ali).Text, "🧮 حیساب بات")
+	contains(t, h.f.screen(t, ali).Text, homeTitle)
 	if len(h.f.live(ali)) != 1 {
 		t.Fatalf("T1 should be gone too: %s", dump(h.f.live(ali)))
 	}
 }
 
 // TestNonTextIsDeleted is §5 rule 7: the sticker goes, the screen stays, and
-// only the first one of the session gets «فقط متن 🙂».
+// only the first one of the session gets «فقط متن، لطفاً».
 func TestNonTextIsDeleted(t *testing.T) {
 	h := newHarness(t)
 	h.start(ali)
@@ -260,7 +260,7 @@ func TestNonTextIsDeleted(t *testing.T) {
 			t.Fatal("the sticker was not deleted")
 		}
 	}
-	contains(t, h.f.screen(t, ali).Text, "فقط متن 🙂", "🧮 حیساب بات")
+	contains(t, h.f.screen(t, ali).Text, "فقط متن، لطفاً", homeTitle)
 
 	h.sticker(ali)
 	notContains(t, h.f.screen(t, ali).Text, "فقط متن")
@@ -286,7 +286,7 @@ func TestStartDeletesCommand(t *testing.T) {
 			t.Fatal("/start was not deleted")
 		}
 	}
-	contains(t, h.f.screen(t, ali).Text, "🧮 حیساب بات")
+	contains(t, h.f.screen(t, ali).Text, homeTitle)
 
 	id = h.say(ali, "/menu@hisab_bot")
 	if len(h.f.live(ali)) != 1 {

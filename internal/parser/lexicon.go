@@ -77,6 +77,8 @@ var (
 		"را": true, "هزینه": true, "که": true, "دیگه": true, "لطفا": true,
 		"حساب کن": true, "ثبت کن": true, "بنویس": true, "مال": true, "باید": true,
 		"میشه": true, "شد": true, "کرد": true, "کردم": true,
+		// reason introducers (§8.5): they open the reason, they are not in it
+		"بخاطر": true, "به خاطر": true, "چون": true,
 	}
 
 	// quantityWords make a preceding number part of the reason (§8.4).

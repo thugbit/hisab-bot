@@ -10,13 +10,13 @@ import (
 )
 
 // commitAdd writes a confirmed card in one transaction, then does the §5 end:
-// toast «ثبت شد ✅», T1 and C1 deleted, a fresh main menu with the undo button.
+// toast «ثبت شد», T1 and C1 deleted, a fresh main menu with the undo button.
 func (b *Bot) commitAdd(ctx context.Context, m *store.Member, st *uiState, p *payload, cb *cbCtx) {
 	// Re-check after the round trip through storage: the member table or the
 	// limits may have changed since the card was minted.
 	if err := b.checkLines(p.Lines, m.Key); err != nil {
 		b.log.Warn("stored lines rejected", "member", m.Key, "err", err.Error())
-		cb.say("⛔️ این حساب قابل ثبت نیست")
+		cb.say("این حساب قابل ثبت نیست")
 		b.toHome(ctx, m, st, true)
 		return
 	}
@@ -36,7 +36,7 @@ func (b *Bot) commitAdd(ctx context.Context, m *store.Member, st *uiState, p *pa
 		return
 	}
 	b.log.Info("entries added", "member", m.Key, "group", gid, "lines", len(entries))
-	cb.say("ثبت شد ✅")
+	cb.say(toastConfirmed)
 
 	st.Undo = &undoWin{Group: gid, Until: now.Add(undoWindow).Unix()}
 	b.toHome(ctx, m, st, true)
@@ -51,7 +51,7 @@ func (b *Bot) commitSettle(ctx context.Context, m *store.Member, st *uiState, p 
 	for k, n := range p.Settle {
 		if !b.isOther(m.Key, k) {
 			b.log.Warn("settle with a bad member", "member", m.Key)
-			cb.say("⛔️ نامعتبر")
+			cb.say(toastInvalid)
 			b.toHome(ctx, m, st, true)
 			return
 		}
@@ -65,7 +65,7 @@ func (b *Bot) commitSettle(ctx context.Context, m *store.Member, st *uiState, p 
 		b.toHome(ctx, m, st, true)
 		return
 	case errors.Is(err, store.ErrNotFound):
-		cb.say("حسابی بین شما باز نیست ✅")
+		cb.say(toastNoOpenPair)
 		b.toHome(ctx, m, st, true)
 		return
 	case err != nil:
@@ -75,7 +75,7 @@ func (b *Bot) commitSettle(ctx context.Context, m *store.Member, st *uiState, p 
 		return
 	}
 	b.log.Info("settled", "member", m.Key, "group", gid, "pairs", len(settled))
-	cb.say("تسویه شد ✅")
+	cb.say(toastSettled)
 
 	st.Undo = &undoWin{Group: gid, Until: now.Add(undoWindow).Unix()}
 	b.toHome(ctx, m, st, true)
@@ -103,7 +103,7 @@ func (b *Bot) onUndo(ctx context.Context, m *store.Member, st *uiState, group st
 		return
 	}
 	b.log.Info("entries undone", "member", m.Key, "group", group, "lines", len(deleted))
-	cb.say("↩️ لغو شد")
+	cb.say(toastUndone)
 	b.show(ctx, m, st)
 	b.notifyUndone(ctx, m.Key, deleted)
 }

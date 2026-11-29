@@ -31,6 +31,7 @@ type Config struct {
 	Location    *time.Location
 	Parser      parser.Options
 
+	// The weekly reminder is always on: these only say when it fires.
 	ReminderWeek time.Weekday
 	ReminderHour int
 	ReminderMin  int
@@ -41,6 +42,10 @@ type Config struct {
 	DraftTTL    time.Duration
 
 	Version string
+
+	// Warnings are problems ConfigFromEnv worked around instead of failing
+	// on; New logs each one as soon as the logger exists.
+	Warnings []string
 }
 
 // Defaults, all overridable through the environment.
@@ -53,9 +58,11 @@ const (
 	defaultTZ          = "Asia/Tehran"
 )
 
-// ConfigFromEnv builds a Config from the process environment. It fails fast:
-// a malformed reminder cron or an unreadable timezone would otherwise only
-// surface as a silently wrong schedule days later.
+// ConfigFromEnv builds a Config from the process environment. It fails fast
+// on anything that would silently misbehave (an unreadable timezone, a bad
+// limit). The one exception is REMINDER_CRON: the weekly reminder cannot be
+// switched off, so an unusable value falls back to the default slot with a
+// warning rather than failing the boot or disabling the reminder.
 func ConfigFromEnv() (Config, error) {
 	var c Config
 
@@ -97,7 +104,8 @@ func ConfigFromEnv() (Config, error) {
 
 	c.ReminderWeek, c.ReminderHour, c.ReminderMin, err = parseReminder(envOr("REMINDER_CRON", defaultReminder))
 	if err != nil {
-		return c, err
+		c.Warnings = append(c.Warnings, fmt.Sprintf("%v; using the default %q", err, defaultReminder))
+		c.ReminderWeek, c.ReminderHour, c.ReminderMin, _ = parseReminder(defaultReminder)
 	}
 
 	c.RetainDays = envInt("RETAIN_DAYS", defaultRetainDays)

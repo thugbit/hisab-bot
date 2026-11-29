@@ -15,7 +15,7 @@ func TestNonMemberIsRefusedOncePerDay(t *testing.T) {
 
 	h.say(stranger, "سلام")
 	bs := h.f.bots(stranger)
-	if len(bs) != 1 || !strings.Contains(bs[0].Text, "⛔️ دسترسی نداری") {
+	if len(bs) != 1 || !strings.Contains(bs[0].Text, textAccessDenied) {
 		t.Fatalf("stranger's first message: %s", dump(h.f.live(stranger)))
 	}
 
@@ -83,7 +83,7 @@ func TestOtherPairTextIsRejected(t *testing.T) {
 	h := newHarness(t)
 	h.say(ali, "عرفان به ممد ۲۰۰")
 	u1 := h.f.bots(ali)[0]
-	contains(t, u1.Text, "🤔 متوجه نشدم", "فقط حساب‌هایی که خودت توشون هستی رو میتونی ثبت کنی")
+	contains(t, u1.Text, glyphUnint+" <b>متوجه نشدم</b>", "فقط حساب‌هایی که خودت توشون هستی رو میتونی ثبت کنی")
 	if len(u1.Data) != 1 || u1.Data[0] != "nav:home" {
 		t.Fatalf("U1 buttons: %v", u1.Data)
 	}
@@ -97,7 +97,7 @@ func TestMixedSentenceNote(t *testing.T) {
 	h := newHarness(t)
 	h.say(ali, "عرفان ۹۰۰ شام حساب کرد سه نفری")
 	card := h.f.bots(ali)[0]
-	contains(t, card.Text, "<i>ℹ️", "سهم ممد")
+	contains(t, card.Text, "<i>", "سهم ممد")
 	h.pressOK(ali)
 	if h.net("ali", "erfan") != 300000 || h.net("mamad", "erfan") != 0 {
 		t.Fatalf("only Ali's own share may be recorded")
@@ -203,13 +203,13 @@ func TestSettlementIsPairScoped(t *testing.T) {
 	if h.net("mamad", "erfan") != 70000 {
 		t.Fatal("Ali touched the Erfan-Mamad pair")
 	}
-	contains(t, h.f.lastAnswer(), "حسابی بین شما باز نیست ✅")
+	contains(t, h.f.lastAnswer(), toastNoOpenPair)
 
 	// «با همه تسویه کردم» only ever offers Ali's own non-zero pairs.
 	h.say(ali, "با همه تسویه کردم")
-	contains(t, h.f.screen(t, ali).Text, "حسابی باز نیست ✅")
+	contains(t, h.f.screen(t, ali).Text, noticeNoOpen)
 	h.say(ali, "تسویه")
-	contains(t, h.f.screen(t, ali).Text, "حسابی باز نیست ✅")
+	contains(t, h.f.screen(t, ali).Text, noticeNoOpen)
 	h.say(ali, "با ممد تسویه کردم")
-	contains(t, h.f.screen(t, ali).Text, "حسابی بین شما باز نیست ✅")
+	contains(t, h.f.screen(t, ali).Text, noticeNoOpenPair)
 }

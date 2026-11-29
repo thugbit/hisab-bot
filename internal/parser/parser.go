@@ -200,12 +200,14 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// maxTokens and maxChars are the §8.1 length gates.
+// maxTokens and maxChars are the §8.1 length gates. They were raised from
+// 150/25 so a whole free-form reason sentence fits («… بخاطر اون شبی که …»);
+// the reason itself is capped separately at maxReasonLen runes.
 const (
-	maxChars     = 150
-	maxTokens    = 25
+	maxChars     = 220
+	maxTokens    = 45
 	maxSegments  = 4
-	maxReasonLen = 40
+	maxReasonLen = 60
 )
 
 // Parse interprets one text message from senderKey.
@@ -253,6 +255,17 @@ func parseText(text string, senderKey string, members *Members, opt Options) Res
 	toks = mergePhrases(toks)
 	toks = tag(toks, members, senderIdx)
 
+	// A free-form reason after a complete segment is cut out first and carried
+	// as one opaque token, so nothing inside it can be read as structure.
+	toks = peelReasons(toks, raw, members, senderIdx, opt)
+	return interpret(toks, raw, members, senderIdx, opt)
+}
+
+// interpret runs everything after tagging and reason peeling: amounts, the
+// §8.9 gates, SETTLE, amount validation and resolution. It is also the probe
+// peelReasons uses to ask «is this segment complete without its tail?», so it
+// must stay free of side effects beyond the slice it is given.
+func interpret(toks []tok, raw string, members *Members, senderIdx int, opt Options) Result {
 	amounts, perPersonIdx := findAmounts(toks, opt.moneyOptions())
 	for i := range toks {
 		toks[i].amount = -1

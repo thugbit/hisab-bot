@@ -32,6 +32,7 @@ const (
 	tkQuestion                    // question word
 	tkSettlePhrase                // settle marker (تسویه, صاف شد, …)
 	tkCommand                     // unsupported manager command
+	tkReason                      // opaque free-form reason clause (see reasons.go)
 )
 
 // tok is one normalised token with its span in the original text.

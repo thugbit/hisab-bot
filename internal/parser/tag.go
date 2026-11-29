@@ -170,6 +170,7 @@ var phraseKinds = map[string]tokKind{
 	"قرضگرفتم":          tkVerb,
 	"تقسیم کن":          tkVerb,
 	"تقسیمکن":           tkVerb,
+	"به خاطر":           tkFiller,
 	"حساب کن":           tkFiller,
 	"ثبت کن":            tkFiller,
 	"حذف کن":            tkCommand,
@@ -213,6 +214,7 @@ func mergePhrases(toks []tok) []tok {
 			nt.text = joined
 			nt.kind = kind
 			nt.member = -1
+			nt.end = toks[i+n-1].end // the phrase spans every word it merged
 			out = append(out, nt)
 			i += n
 			matched = true

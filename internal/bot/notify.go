@@ -97,11 +97,11 @@ func (b *Bot) clausesFor(es []store.Entry, rec string) string {
 	return strings.Join(parts, "؛ ")
 }
 
-// notifyAdded: «🔔 علی ثبت کرد: تو ۲۰۰٬۰۰۰ بهش بدهکار شدی (بستنی)».
+// notifyAdded: «🛎 علی ثبت کرد: تو ۲۰۰٬۰۰۰ بهش بدهکار شدی (بستنی)».
 // Each recipient only ever reads lines of their own pair with the creator.
 func (b *Bot) notifyAdded(ctx context.Context, creator string, es []store.Entry) {
 	for _, rec := range recipients(creator, es) {
-		b.notify(ctx, rec, "🔔 "+b.who(creator)+" ثبت کرد: "+b.clausesFor(es, rec))
+		b.notify(ctx, rec, glyphBanner+" "+b.who(creator)+" ثبت کرد: "+b.clausesFor(es, rec))
 	}
 }
 
@@ -109,18 +109,18 @@ func (b *Bot) notifyAdded(ctx context.Context, creator string, es []store.Entry)
 func (b *Bot) notifyUndone(ctx context.Context, creator string, es []store.Entry) {
 	for _, rec := range recipients(creator, es) {
 		if len(es) > 0 && es[0].Reason == store.SettleReason {
-			b.notify(ctx, rec, "🔔 "+b.who(creator)+" تسویه‌ی قبلی رو لغو کرد؛ حساب شما برگشت به قبل")
+			b.notify(ctx, rec, glyphBanner+" "+b.who(creator)+" تسویه‌ی قبلی رو لغو کرد؛ حساب شما برگشت به قبل")
 			continue
 		}
-		b.notify(ctx, rec, "🔔 "+b.who(creator)+" این ثبت رو لغو کرد: "+b.clausesFor(es, rec))
+		b.notify(ctx, rec, glyphBanner+" "+b.who(creator)+" این ثبت رو لغو کرد: "+b.clausesFor(es, rec))
 	}
 }
 
-// notifySettled: «🔔 علی حسابش رو با تو تسویه کرد (۱۰۰٬۰۰۰ تومان)». settled
+// notifySettled: «🛎 علی حسابش رو با تو تسویه کرد (۱۰۰٬۰۰۰ تومان)». settled
 // maps each other member to the signed net that was zeroed.
 func (b *Bot) notifySettled(ctx context.Context, creator string, settled map[string]int64) {
 	for rec, n := range settled {
-		b.notify(ctx, rec, "🔔 "+b.who(creator)+" حسابش رو با تو تسویه کرد ("+money.Toman(abs64(n))+")")
+		b.notify(ctx, rec, glyphBanner+" "+b.who(creator)+" حسابش رو با تو تسویه کرد ("+money.Toman(abs64(n))+")")
 	}
 }
 
@@ -144,7 +144,7 @@ func (b *Bot) deliverReminder(ctx context.Context, key string) {
 			for _, d := range debts {
 				parts = append(parts, "به "+esc(d.to.DisplayName)+" "+money.Toman(d.amount))
 			}
-			b.queueBanner(st, "⏰ یادآوری هفتگی: "+strings.Join(parts, " و ")+" بدهکاری")
+			b.queueBanner(st, title(glyphReminder, nameReminder)+": "+strings.Join(parts, " و ")+" بدهکاری")
 			return
 		}
 		b.takeOver(ctx, m, st, scRem)

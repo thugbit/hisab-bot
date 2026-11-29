@@ -15,7 +15,7 @@ import (
 // nothing about a pending action is derived from callback data, so a callback
 // is only a key into the store and every press is re-validated against it.
 const (
-	kindAdd    = "add"    // lines awaiting «✅ تایید»
+	kindAdd    = "add"    // lines awaiting «تایید»
 	kindSettle = "settle" // pairs awaiting a settlement confirmation
 	kindClar   = "clar"   // a §8.8 clarification awaiting an option
 )
@@ -148,17 +148,17 @@ func (b *Bot) cardView(m *store.Member, st *uiState) (view, bool) {
 	id := st.Pending
 	switch p.Kind {
 	case kindAdd:
-		kb := [][]telegram.InlineKeyboardButton{{btn("✅ تایید", "ok:"+id), btn("❌ لغو", "no:"+id)}}
+		kb := [][]telegram.InlineKeyboardButton{{btn(btnConfirm, "ok:"+id), btn(btnCancel, "no:"+id)}}
 		if st.Screen == scAddPreview {
 			kb = [][]telegram.InlineKeyboardButton{
-				{btn("✅ تایید", "ok:"+id)},
-				{btn("🔙 بازگشت", "nav:"+scAddReason), btn("❌ لغو", "no:"+id)},
+				{btn(btnConfirm, "ok:"+id)},
+				{btn(btnBack, "nav:"+scAddReason), btn(btnCancel, "no:"+id)},
 			}
 		}
 		return view{text: b.confirmText(m.Key, p), kb: kb}, true
 	case kindSettle:
 		return view{text: b.settleText(m.Key, p),
-			kb: [][]telegram.InlineKeyboardButton{{btn("✅ تایید", "ok:"+id), btn("❌ لغو", "no:"+id)}}}, true
+			kb: [][]telegram.InlineKeyboardButton{{btn(btnConfirm, "ok:"+id), btn(btnCancel, "no:"+id)}}}, true
 	case kindClar:
 		return b.clarView(m, id, p)
 	}
@@ -171,7 +171,7 @@ func (b *Bot) cardView(m *store.Member, st *uiState) (view, bool) {
 // blocks, italic notes and the before→after net of every affected pair.
 func (b *Bot) confirmText(me string, p *payload) string {
 	var sb strings.Builder
-	sb.WriteString("<b>🧾 تایید ثبت</b>\n")
+	sb.WriteString(title(glyphReceipt, "تایید ثبت") + "\n")
 	for i, g := range p.Groups {
 		sb.WriteString("\n" + b.groupText(me, i+1, g, p.Lines))
 	}
@@ -186,11 +186,11 @@ func (b *Bot) confirmText(me string, p *payload) string {
 	if len(notes) > 0 {
 		sb.WriteString("\n")
 		for _, n := range notes {
-			sb.WriteString("\n<i>ℹ️ " + esc(n) + "</i>")
+			sb.WriteString("\n<i>" + esc(n) + "</i>")
 		}
 	}
 	if nets := b.netChanges(me, p.Lines); nets != "" {
-		sb.WriteString("\n\n📊 بعد از ثبت:\n" + nets)
+		sb.WriteString("\n\n" + section("بعد از ثبت") + "\n" + nets)
 	}
 	return sb.String()
 }
@@ -199,24 +199,42 @@ func (b *Bot) groupText(me string, n int, g cardGroup, lines []plLine) string {
 	var sb strings.Builder
 	num := money.Format(int64(n)) + ") "
 	if g.Spend {
-		sb.WriteString(num + "💸 خرج" + reasonTag(g.Reason))
+		sb.WriteString(num + glyphSpend + " خرج" + reasonTag(g.Reason))
 		if g.Total > 0 {
 			sb.WriteString(" — " + money.Toman(g.Total))
 		}
 		sb.WriteString("\n")
 	} else {
-		icon := "🟢"
+		icon := glyphOwed
 		if len(g.Idx) > 0 && g.Idx[0] < len(lines) && lines[g.Idx[0]].D == me {
-			icon = "🔴"
+			icon = glyphOwe
+		}
+		// A plain debt's total is what the lines add up to: the sender is
+		// never one of the debtors, so a parser total that counted «تو»
+		// (e.g. «هرکدوم ۲۴۰» → 720) must not reach the card.
+		var sum int64
+		var parties []string
+		for _, i := range g.Idx {
+			if i >= 0 && i < len(lines) {
+				sum += lines[i].A
+				other := lines[i].D
+				if other == me {
+					other = lines[i].C
+				}
+				parties = append(parties, esc(b.displayName(other)))
+			}
 		}
 		sb.WriteString(num + icon + " بدهی" + reasonTag(g.Reason))
-		if g.Total > 0 {
-			sb.WriteString(" — " + money.Toman(g.Total))
+		if sum > 0 {
+			sb.WriteString(" — " + money.Toman(sum))
 		}
 		sb.WriteString("\n")
+		if len(parties) > 1 && g.Share > 0 {
+			sb.WriteString("   هرکدوم " + money.Format(g.Share) + " (" + strings.Join(parties, "، ") + ")\n")
+		}
 	}
 
-	if len(g.Names) > 0 && (g.Spend || g.Share > 0) {
+	if len(g.Names) > 0 && g.Spend {
 		names := make([]string, len(g.Names))
 		for i, nm := range g.Names {
 			names[i] = esc(nm)
@@ -228,7 +246,7 @@ func (b *Bot) groupText(me string, n int, g cardGroup, lines []plLine) string {
 			sb.WriteString("   " + countWord(len(names)) + " (" + strings.Join(names, "، ") + ")")
 		}
 		if g.Share > 0 && len(names) > 1 {
-			sb.WriteString(" ← نفری " + money.Format(g.Share))
+			sb.WriteString(arrow + "نفری " + money.Format(g.Share))
 		}
 		sb.WriteString("\n")
 	}
@@ -238,9 +256,9 @@ func (b *Bot) groupText(me string, n int, g cardGroup, lines []plLine) string {
 		}
 		l := lines[i]
 		if l.D == me {
-			sb.WriteString("   • تو " + money.Format(l.A) + " به " + esc(b.displayName(l.C)) + " بدهکار میشی\n")
+			sb.WriteString("   " + glyphBullet + " تو " + money.Format(l.A) + " به " + esc(b.displayName(l.C)) + " بدهکار میشی\n")
 		} else {
-			sb.WriteString("   • " + esc(b.displayName(l.D)) + " " + money.Format(l.A) + " به تو بدهکار میشه\n")
+			sb.WriteString("   " + glyphBullet + " " + esc(b.displayName(l.D)) + " " + money.Format(l.A) + " به تو بدهکار میشه\n")
 		}
 	}
 	return strings.TrimRight(sb.String(), "\n")
@@ -282,7 +300,7 @@ func (b *Bot) netChanges(me string, lines []plLine) string {
 			continue
 		}
 		before := -n // >0: the other member owes me
-		sb.WriteString("   " + netTransition(esc(b.displayName(o)), before, before+delta[o]) + "\n")
+		sb.WriteString(netTransition(esc(b.displayName(o)), before, before+delta[o]) + "\n")
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
@@ -293,9 +311,9 @@ func (b *Bot) netChanges(me string, lines []plLine) string {
 func netTransition(name string, before, after int64) string {
 	switch {
 	case before > 0 && after > 0:
-		return name + ": " + money.Format(before) + " ← " + money.Format(after) + " به تو بدهکار"
+		return name + ": " + money.Format(before) + arrow + money.Format(after) + " به تو بدهکار"
 	case before < 0 && after < 0:
-		return name + ": " + money.Format(-before) + " ← " + money.Format(-after) + " تو بدهکاری"
+		return name + ": " + money.Format(-before) + arrow + money.Format(-after) + " تو بدهکاری"
 	}
 	describe := func(n int64, past bool) string {
 		switch {
@@ -310,16 +328,16 @@ func netTransition(name string, before, after int64) string {
 		case past:
 			return "حساب صاف بود"
 		}
-		return "حساب صاف ✅"
+		return "حساب صاف"
 	}
-	return name + ": " + describe(before, true) + " ← " + describe(after, false)
+	return name + ": " + describe(before, true) + arrow + describe(after, false)
 }
 
 // ---- settlement card (§8.7) ----
 
 func (b *Bot) settleText(me string, p *payload) string {
 	var sb strings.Builder
-	sb.WriteString("<b>🧾 تایید تسویه</b>\n")
+	sb.WriteString(title(glyphSettle, "تایید تسویه") + "\n")
 	for _, o := range b.others(me) {
 		n, ok := p.Settle[o.Key]
 		if !ok || n == 0 {
@@ -327,11 +345,11 @@ func (b *Bot) settleText(me string, p *payload) string {
 		}
 		name := esc(o.DisplayName)
 		if n > 0 {
-			sb.WriteString("\n• با " + name + ": تو " + money.Toman(n) + " بهش بدهکاری")
+			sb.WriteString("\n" + glyphOwe + " با " + name + ": تو " + money.Toman(n) + " بهش بدهکاری")
 		} else {
-			sb.WriteString("\n• با " + name + ": " + name + " " + money.Toman(-n) + " بهت بدهکاره")
+			sb.WriteString("\n" + glyphOwed + " با " + name + ": " + name + " " + money.Toman(-n) + " بهت بدهکاره")
 		}
-		sb.WriteString(" ← بعد از تسویه صفر میشه")
+		sb.WriteString(arrow + "بعد از تسویه صفر میشه")
 	}
 	return sb.String()
 }
@@ -342,7 +360,11 @@ func (b *Bot) settleText(me string, p *payload) string {
 // them, and the bot's own spelling of the same buttons otherwise.
 func (c *clarData) labels(n int, own []string) []string {
 	if len(c.Opts) == n {
-		return c.Opts
+		out := make([]string, n)
+		for i, o := range c.Opts {
+			out[i] = restyleOption(o)
+		}
+		return out
 	}
 	return own
 }
@@ -360,11 +382,11 @@ func (b *Bot) clarView(m *store.Member, id string, p *payload) (view, bool) {
 			return view{}, false
 		}
 		name := b.displayName(c.Keys[0])
-		sb.WriteString("<b>🤔 منظورت کدومه؟</b>\n\n" + esc(name) + " — " + money.Toman(c.Amount) + reasonTag(c.Reason))
+		sb.WriteString(title(glyphClarify, "منظورت کدومه؟") + "\n\n" + esc(name) + " — " + money.Toman(c.Amount) + reasonTag(c.Reason))
 		labels = c.labels(3, []string{
-			"🟢 " + name + " کل " + money.Format(c.Amount) + " رو بهم بدهکاره",
-			"➗ نصف‌نصف (من و " + name + ")",
-			"🔴 من به " + name + " بدهکارم",
+			glyphOwed + " " + name + " کل " + money.Format(c.Amount) + " رو بهم بدهکاره",
+			glyphSplit + " نصف‌نصف (من و " + name + ")",
+			glyphOwe + " من به " + name + " بدهکارم",
 		})
 	case parser.CaseSplitAmongList:
 		if len(c.Keys) < 2 {
@@ -374,20 +396,20 @@ func (b *Bot) clarView(m *store.Member, id string, p *payload) (view, bool) {
 		for i, k := range c.Keys {
 			names[i] = esc(b.displayName(k))
 		}
-		sb.WriteString("<b>🤔 سهم هر نفر مشخص نیست</b>\n\n" + strings.Join(names, "، ") + " — " +
+		sb.WriteString(title(glyphClarify, "سهم هر نفر مشخص نیست") + "\n\n" + strings.Join(names, "، ") + " — " +
 			money.Toman(c.Amount) + reasonTag(c.Reason))
 		labels = c.labels(2, []string{
 			"هر نفر " + money.Format(c.Amount),
 			money.Format(c.Amount) + " بین‌شون تقسیم",
 		})
 	case parser.CaseSmallToman:
-		sb.WriteString("<b>🤔 مبلغ دقیقاً چقدره؟</b>\n\n«" + money.Format(c.Small) + " تومان»" + reasonTag(c.Reason))
+		sb.WriteString(title(glyphClarify, "مبلغ دقیقاً چقدره؟") + "\n\n«" + money.Format(c.Small) + " تومان»" + reasonTag(c.Reason))
 		labels = c.labels(2, []string{
 			money.Format(c.Small) + " هزار تومان",
 			money.Format(c.Small) + " میلیون تومان",
 		})
 	case parser.CaseSettleNoMember:
-		sb.WriteString("<b>🤔 با کی تسویه کنیم؟</b>")
+		sb.WriteString(title(glyphClarify, "با کی تسویه کنیم؟"))
 		for _, k := range c.Keys {
 			n, err := b.st.NetBalance(m.Key, k)
 			if err != nil {
@@ -402,7 +424,7 @@ func (b *Bot) clarView(m *store.Member, id string, p *payload) (view, bool) {
 	for i, l := range labels {
 		kb = append(kb, []telegram.InlineKeyboardButton{btn(l, fmt.Sprintf("op:%s:%d", id, i))})
 	}
-	kb = append(kb, []telegram.InlineKeyboardButton{btn("❌ لغو", "no:"+id)})
+	kb = append(kb, []telegram.InlineKeyboardButton{btn(btnCancel, "no:"+id)})
 	return view{text: sb.String(), kb: kb}, true
 }
 

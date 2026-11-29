@@ -81,6 +81,11 @@ CREATE TABLE IF NOT EXISTS ui_state (
   data       TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `
 
 // Open opens (creating it if needed) the database at path and migrates it.

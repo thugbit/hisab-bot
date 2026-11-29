@@ -35,8 +35,7 @@ func TestAnnounceWipesHistoryAndSetsTheScreen(t *testing.T) {
 
 	for _, chat := range []int64{ali, erfan, mamad} {
 		bs := h.f.bots(chat)
-		if len(bs) != 1 || !strings.Contains(bs[0].Text, "نسخه ۳ حیساب بات آماده‌ست!") ||
-			!strings.Contains(bs[0].Text, "/start") {
+		if len(bs) != 1 || bs[0].Text != "🪙 <b>نسخه ۳ حیساب بات آماده‌ست</b>\n\nبرای شروع /start رو بزن." {
 			t.Fatalf("chat %d after announce: %s", chat, dump(h.f.live(chat)))
 		}
 		if n := len(h.f.live(chat)); n != 1 {
@@ -66,7 +65,7 @@ func TestAnnounceWipesHistoryAndSetsTheScreen(t *testing.T) {
 	ann := h.f.screen(t, ali)
 	h.say(ali, "/start")
 	menu := h.f.screen(t, ali)
-	if menu.ID != ann.ID || !strings.Contains(menu.Text, "🧮 حیساب بات") {
+	if menu.ID != ann.ID || !strings.Contains(menu.Text, homeTitle) {
 		t.Fatalf("/start should turn the announcement into the menu: %s", dump(h.f.live(ali)))
 	}
 }
@@ -123,7 +122,7 @@ func TestLegacyUIStateIsHarmless(t *testing.T) {
 	if got := h.f.lastAnswer(); got != "این منو قدیمیه" {
 		t.Fatalf("toast = %q", got)
 	}
-	contains(t, h.f.screen(t, ali).Text, "🧮 حیساب بات")
+	contains(t, h.f.screen(t, ali).Text, homeTitle)
 
 	// Migration is idempotent on an existing database.
 	if err := h.b.st.Migrate(); err != nil {

@@ -2,8 +2,14 @@ package bot
 
 import (
 	"context"
+	"strconv"
 	"time"
 )
+
+// metaReminderDay is the meta key holding the day key of the last weekly
+// reminder run. It lives in the database, not only in memory, so a restart in
+// the middle of the Friday window neither loses the reminder nor repeats it.
+const metaReminderDay = "reminder_day"
 
 // scheduleLoop drives the timers the spec fixes: the daily 04:00 Tehran
 // retention sweep, the weekly Friday 18:00 Tehran reminder, the draft expiry
@@ -31,6 +37,7 @@ func (b *Bot) tick(ctx context.Context, now time.Time) {
 	b.sweepRetention(loc)
 	b.sweepReminder(ctx, loc)
 	b.sweepUndo(ctx, now)
+	b.sweepRefresh(ctx, now)
 }
 
 // sweepDrafts keeps the pending-card table honest between user actions so an
@@ -46,7 +53,7 @@ func (b *Bot) sweepDrafts(now time.Time) {
 	}
 }
 
-// sweepUndo takes the «↩️ لغو آخرین ثبت» button off a main menu once its ten
+// sweepUndo takes the «لغو آخرین ثبت» button off a main menu once its ten
 // minutes are up, so the menu goes back to exactly two buttons by itself.
 func (b *Bot) sweepUndo(ctx context.Context, now time.Time) {
 	for _, mem := range b.snapshot() {
@@ -97,26 +104,24 @@ func (b *Bot) sweepRetention(loc time.Time) {
 }
 
 // sweepReminder fires once per scheduled weekday inside a ten-minute window,
-// so a missed tick (a restart, a slow poll) still delivers that week.
+// so a missed tick (a restart, a slow poll) still delivers that week. The
+// reminder is always on; it is claimed in the database first, so a process
+// that restarts at 18:03 sends it if the old one never did, and never sends
+// it a second time that day.
 func (b *Bot) sweepReminder(ctx context.Context, loc time.Time) {
 	if loc.Weekday() != b.cfg.ReminderWeek {
 		return
 	}
-	if loc.Hour() != b.cfg.ReminderHour {
-		return
-	}
-	min := loc.Minute()
-	if min < b.cfg.ReminderMin || min > b.cfg.ReminderMin+9 {
+	// Any time from the slot until midnight counts, so a restart or outage
+	// around 18:00 delays the reminder instead of skipping the week; the
+	// persisted day marker keeps it to once per day.
+	if loc.Hour()*60+loc.Minute() < b.cfg.ReminderHour*60+b.cfg.ReminderMin {
 		return
 	}
 	day := dayKey(loc)
-	b.schedMu.Lock()
-	if b.lastReminderDay == day {
-		b.schedMu.Unlock()
+	if !b.claimReminder(day) {
 		return
 	}
-	b.lastReminderDay = day
-	b.schedMu.Unlock()
 	defer func() {
 		b.log.Info("weekly reminder scheduled", "next", b.nextReminder(loc.Add(time.Hour)).Format("2006-01-02 15:04 MST"))
 	}()
@@ -128,6 +133,30 @@ func (b *Bot) sweepReminder(ctx context.Context, loc time.Time) {
 		key := mem.Key
 		b.enqueue(mem.ChatID, func() { b.deliverReminder(ctx, key) })
 	}
+}
+
+// claimReminder reports whether this process may send the reminder for day,
+// and records the claim in memory and in the database. The claim is written
+// before anything is sent: a crash in between loses one reminder rather than
+// risking two.
+func (b *Bot) claimReminder(day int) bool {
+	b.schedMu.Lock()
+	defer b.schedMu.Unlock()
+	if b.lastReminderDay == day {
+		return false
+	}
+	want := strconv.Itoa(day)
+	if v, ok, err := b.st.Meta(metaReminderDay); err != nil {
+		b.log.Warn("reminder marker unreadable", "err", err.Error())
+	} else if ok && v == want {
+		b.lastReminderDay = day
+		return false
+	}
+	b.lastReminderDay = day
+	if err := b.st.SetMeta(metaReminderDay, want); err != nil {
+		b.log.Warn("reminder marker not saved", "err", err.Error())
+	}
+	return true
 }
 
 // dayKey is a stable calendar-day id in t's own location, so two ticks that

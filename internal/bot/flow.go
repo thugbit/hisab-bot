@@ -12,30 +12,30 @@ import (
 	"github.com/thugbit/hisab-bot/internal/telegram"
 )
 
-// The button entry flow (§7). Every step is a screen whose «🔙 بازگشت» leads
-// to the previous step (the static parent map) and whose «❌ لغو» is
-// nav:home, which forgets the flow. The answers collected so far live in
+// The button entry flow (§7). Every step is a screen whose «بازگشت» leads to
+// the previous step (the static parent map) and whose «لغو» is nav:home,
+// which forgets the flow. The answers collected so far live in
 // uiState.Flow, never in callback data.
 
-const maxReasonRunes = 40
+const maxReasonRunes = 60 // same cap as the text parser
 
 func flowTitle(t string) string {
 	switch t {
 	case flowSpend:
-		return "💸 من خرج کردم"
+		return title(glyphSpend, nameSpend)
 	case flowOwed:
-		return "🟢 کسی به من بدهکاره"
+		return title(glyphOwed, nameOwed)
 	case flowOwe:
-		return "🔴 من به کسی بدهکارم"
+		return title(glyphOwe, nameOwe)
 	}
-	return "➕ ثبت حساب"
+	return title(glyphQuick, nameAdd)
 }
 
-// flowRow is the «🔙 بازگشت» «❌ لغو» pair every flow step ends with.
+// flowRow is the «بازگشت» «لغو» pair every flow step ends with.
 func flowRow(screen string) []telegram.InlineKeyboardButton {
 	return []telegram.InlineKeyboardButton{
-		btn("🔙 بازگشت", "nav:"+parentOf(screen, "")),
-		btn("❌ لغو", "nav:home"),
+		btn(btnBack, "nav:"+parentOf(screen, "")),
+		btn(btnCancel, "nav:home"),
 	}
 }
 
@@ -46,20 +46,20 @@ func (b *Bot) flowView(m *store.Member, st *uiState) (view, bool) {
 		return view{}, false
 	}
 	var sb strings.Builder
-	sb.WriteString("<b>" + flowTitle(f.Type) + "</b>\n")
+	sb.WriteString(flowTitle(f.Type) + "\n")
 
 	switch st.Screen {
 	case scAddWho:
 		var kb [][]telegram.InlineKeyboardButton
 		if f.Type == flowSpend {
-			sb.WriteString("\nخرج بین چه کسانی تقسیم بشه؟\nروی اسم‌ها بزن؛ «من» از قبل انتخاب شده.")
+			sb.WriteString("\n" + section("خرج بین چه کسانی تقسیم بشه؟") + "\nروی اسم‌ها بزن؛ «من» از قبل انتخاب شده.")
 			row := []telegram.InlineKeyboardButton{b.toggle(f, m.Key, "من")}
 			for _, o := range b.others(m.Key) {
 				row = append(row, b.toggle(f, o.Key, o.DisplayName))
 			}
-			kb = append(kb, row, []telegram.InlineKeyboardButton{btn("ادامه ➡️", "fl:go")})
+			kb = append(kb, row, []telegram.InlineKeyboardButton{btn(btnContinue, "fl:go")})
 		} else {
-			sb.WriteString("\nطرف حساب کیه؟")
+			sb.WriteString("\n" + section("طرف حساب کیه؟"))
 			var row []telegram.InlineKeyboardButton
 			for _, o := range b.others(m.Key) {
 				row = append(row, btn(o.DisplayName, "fl:m:"+o.Key))
@@ -70,40 +70,35 @@ func (b *Bot) flowView(m *store.Member, st *uiState) (view, bool) {
 		return view{text: sb.String(), kb: kb}, true
 
 	case scAddAmount:
-		sb.WriteString("👥 " + b.flowWho(m, f) + "\n\n")
+		sb.WriteString(b.flowWho(m, f) + "\n\n")
 		what := "حساب"
 		if f.Type == flowSpend {
 			what = "کل خرج"
 		}
-		sb.WriteString("💵 مبلغ " + what +
+		sb.WriteString(section("مبلغ") + "\n" + what +
 			" رو بنویس.\nمثلاً: ۲۰۰ یا ۲۵۰٬۰۰۰ یا ۲ میلیون\n<i>عدد کمتر از ۱۰٬۰۰۰ یعنی هزار تومان (۲۰۰ = ۲۰۰٬۰۰۰ تومان)</i>")
 		if st.Err != "" {
-			sb.WriteString("\n\n⚠️ " + esc(st.Err))
+			sb.WriteString("\n\n" + glyphFlag + " " + esc(st.Err))
 		}
 		return view{text: sb.String(), kb: [][]telegram.InlineKeyboardButton{flowRow(scAddAmount)}}, true
 
 	case scAddReason:
-		sb.WriteString("👥 " + b.flowWho(m, f) + "\n")
-		sb.WriteString("💵 " + money.Toman(f.Amount) + "\n\n")
-		sb.WriteString("📝 بابت چی بوده؟ بنویس یا «بدون توضیح» رو بزن.")
+		sb.WriteString(b.flowWho(m, f) + " " + glyphDot + " " + money.Toman(f.Amount) + "\n\n")
+		sb.WriteString(section("بابت چی بوده؟") + "\nبنویس یا «" + btnNoReason + "» رو بزن.")
 		if st.Err != "" {
-			sb.WriteString("\n\n⚠️ " + esc(st.Err))
+			sb.WriteString("\n\n" + glyphFlag + " " + esc(st.Err))
 		}
 		return view{text: sb.String(), kb: [][]telegram.InlineKeyboardButton{
-			{btn("بدون توضیح", "fl:nr")},
+			{btn(btnNoReason, "fl:nr")},
 			flowRow(scAddReason),
 		}}, true
 	}
 	return view{}, false
 }
 
-// toggle is one participant button: «✅ من» when selected, «⬜️ عرفان» when not.
+// toggle is one participant button: «◉ من» when selected, «○ عرفان» when not.
 func (b *Bot) toggle(f *flow, key, label string) telegram.InlineKeyboardButton {
-	mark := "⬜️ "
-	if slices.Contains(f.Who, key) {
-		mark = "✅ "
-	}
-	return btn(mark+label, "fl:p:"+key)
+	return btn(toggleBtn(slices.Contains(f.Who, key), label), "fl:p:"+key)
 }
 
 // flowWho names the people of the flow in the user's own words («تو، ممد»).
@@ -123,7 +118,7 @@ func (b *Bot) flowWho(m *store.Member, f *flow) string {
 // onFlow handles the fl: buttons. Each one re-checks that the flow is really
 // at the step it belongs to, so a replayed press cannot skip ahead.
 func (b *Bot) onFlow(ctx context.Context, m *store.Member, st *uiState, args []string, cb *cbCtx) {
-	bad := func() { cb.say("⛔️ نامعتبر") }
+	bad := func() { cb.say(toastInvalid) }
 	f := st.Flow
 
 	switch args[0] {
@@ -170,7 +165,7 @@ func (b *Bot) onFlow(ctx context.Context, m *store.Member, st *uiState, args []s
 			return
 		}
 		if !b.flowHasParty(m, f) {
-			cb.say("حداقل یک نفر دیگه رو انتخاب کن")
+			cb.say(toastNeedPartner)
 			return
 		}
 		st.Screen = scAddAmount
@@ -254,7 +249,7 @@ func (b *Bot) startPreview(ctx context.Context, m *store.Member, st *uiState, cb
 	p, ok := b.flowPayload(m, st.Flow)
 	if !ok {
 		if cb != nil {
-			cb.say("⛔️ نامعتبر")
+			cb.say(toastInvalid)
 		}
 		b.toHome(ctx, m, st, false)
 		return
@@ -264,7 +259,7 @@ func (b *Bot) startPreview(ctx context.Context, m *store.Member, st *uiState, cb
 	if err != nil {
 		b.log.Error("draft failed", "err", err.Error())
 		if cb != nil {
-			cb.say("خطای داخلی")
+			cb.say(toastInternal)
 		}
 		b.toHome(ctx, m, st, false)
 		return

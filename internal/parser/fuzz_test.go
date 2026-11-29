@@ -27,6 +27,9 @@ func FuzzParseNeverPanics(f *testing.F) {
 	for _, row := range phraseCorpus {
 		f.Add(row.text, row.who())
 	}
+	for _, row := range reasonRows {
+		f.Add(row.text, row.who())
+	}
 	seeds := []string{
 		"", " ", "\n", "\t", "\x00", "😀", "\u200e\u200f\ufeff",
 		"ممد", "۲۰۰", "-۲۰۰", "۲۰۰-", "۰", "۹۹۹۹۹۹۹۹۹۹۹۹۹",
@@ -145,7 +148,7 @@ func checkParseInvariants(t *testing.T, m *Members, opt Options, text, s string,
 		if l.Amount <= 0 || l.Amount > opt.MaxAmount {
 			t.Fatalf("amount out of bounds for %q: %d", text, l.Amount)
 		}
-		if !utf8.ValidString(l.Reason) || len([]rune(l.Reason)) > 40 {
+		if !utf8.ValidString(l.Reason) || len([]rune(l.Reason)) > maxReasonLen {
 			t.Fatalf("bad reason for %q: %q", text, l.Reason)
 		}
 		// §3.6 pair scoping: a line must always involve the sender.

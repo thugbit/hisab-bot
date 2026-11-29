@@ -10,7 +10,7 @@ import (
 	"github.com/thugbit/hisab-bot/internal/telegram"
 )
 
-// undoWindow is how long the «↩️ لغو آخرین ثبت» button stays on the menu (§9).
+// undoWindow is how long the «لغو آخرین ثبت» button stays on the menu (§9).
 const undoWindow = 10 * time.Minute
 
 // maxBanners bounds the queue of notifications waiting for the next menu.
@@ -26,6 +26,7 @@ const maxBanners = 6
 // ever left lying around.
 type uiState struct {
 	Msg     int64    `json:"s,omitempty"`  // current_bot_msg_id
+	Sent    int64    `json:"ss,omitempty"` // unix time Msg was SENT; edits never reset Telegram's 48-hour delete clock
 	Screen  string   `json:"sc,omitempty"` // which screen Msg shows
 	Arg     string   `json:"a,omitempty"`  // that screen's argument (a member key)
 	Pending string   `json:"p,omitempty"`  // draft behind a confirm/clarify/settle card
@@ -54,9 +55,9 @@ type flow struct {
 
 // Button-flow kinds (§7).
 const (
-	flowSpend = "spend" // «💸 من خرج کردم»
-	flowOwed  = "owed"  // «🟢 کسی به من بدهکاره»
-	flowOwe   = "owe"   // «🔴 من به کسی بدهکارم»
+	flowSpend = "spend" // «من خرج کردم»
+	flowOwed  = "owed"  // «کسی به من بدهکاره»
+	flowOwe   = "owe"   // «من به کسی بدهکارم»
 )
 
 func (b *Bot) uiLoad(chatID int64) uiState {
@@ -171,13 +172,26 @@ func (b *Bot) replace(ctx context.Context, chatID int64, st *uiState, v view) {
 }
 
 func (b *Bot) send(ctx context.Context, chatID int64, st *uiState, v view) {
-	m, err := b.tc.SendMessage(ctx, chatID, v.text, v.kb)
+	b.sendAs(ctx, chatID, st, v, false)
+}
+
+// sendAs sends v as the chat's new bot message and records when it was sent.
+// silent suppresses the notification sound (the 48-hour refresh uses it).
+func (b *Bot) sendAs(ctx context.Context, chatID int64, st *uiState, v view, silent bool) {
+	var m *telegram.Message
+	var err error
+	if silent {
+		m, err = b.tc.SendMessageSilent(ctx, chatID, v.text, v.kb)
+	} else {
+		m, err = b.tc.SendMessage(ctx, chatID, v.text, v.kb)
+	}
 	if err != nil {
 		b.log.Warn("send failed", "chat", chatID, "err", err.Error())
 		return
 	}
 	if m != nil {
 		st.Msg = m.MessageID
+		st.Sent = b.now().Unix()
 	}
 }
 

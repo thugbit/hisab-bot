@@ -88,8 +88,9 @@ const (
 	specHintTooLong  = "پیام خیلی طولانیه؛ کوتاه‌تر بنویس (هر حساب یک جمله)"
 )
 
-// tooLongText is T67: a well-formed sentence padded far past 150 characters.
-var tooLongText = "عرفان به من ۲۰۰ بستنی " + strings.Repeat("خیلی خوشمزه بود ", 12)
+// tooLongText is T67: a well-formed sentence padded far past the length gate
+// (220 characters / 45 tokens; was 150 / 25 before free-form reasons).
+var tooLongText = "عرفان به من ۲۰۰ بستنی " + strings.Repeat("خیلی خوشمزه بود ", 16)
 
 // specCorpus is §8.11 T1..T80. The inputs are the spec's strings; the two
 // rows the spec only describes (T61 ZWNJ, T62 Arabic letters, T67 length) are
@@ -218,7 +219,7 @@ func cmpLines(got, want []Line, strict bool) bool {
 				if strict && g.Reason != w.Reason {
 					continue
 				}
-				if !strict && foldReason(g.Reason) != foldReason(w.Reason) {
+				if !strict && !sameReason(g.Reason, w.Reason) {
 					continue
 				}
 			}
@@ -233,12 +234,29 @@ func cmpLines(got, want []Line, strict bool) bool {
 	return true
 }
 
-// foldReason canonicalises letters, digits and ZWNJ so that a reason can be
-// compared across spelling variants of the same message.
+// sameReason compares a parsed reason with an expectation across spelling
+// variants. A variant that adds ZWNJ after every word can push a long reason
+// over the cap, so a reason cut with «…» matches when it is a prefix of the
+// expectation.
+func sameReason(got, want string) bool {
+	g, w := foldReason(got), foldReason(want)
+	if g == w {
+		return true
+	}
+	if strings.HasSuffix(got, "…") && !strings.HasSuffix(want, "…") {
+		return strings.HasPrefix(w, strings.TrimSuffix(g, "…"))
+	}
+	return false
+}
+
+// foldReason canonicalises letters, digits, ZWNJ and spacing so that a reason
+// can be compared across spelling variants of the same message. A ZWNJ is a
+// word boundary as often as a space is (the variant generator swaps one for
+// the other), so both fold to a single space.
 func foldReason(s string) string {
 	s = foldDigits(s)
-	s = strings.NewReplacer("ي", "ی", "ى", "ی", "ك", "ک", "‌", "").Replace(s)
-	return s
+	s = strings.NewReplacer("ي", "ی", "ى", "ی", "ك", "ک", "‌", " ").Replace(s)
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // checkSpecRow asserts one row's expectations against a Result; it is shared
@@ -405,8 +423,11 @@ func TestSpecCorpusHasAll80Rows(t *testing.T) {
 			t.Fatalf("row %d is %s, want %s", i, row.id, want)
 		}
 	}
-	if n := len([]rune(tooLongText)); n <= 150 {
-		t.Fatalf("T67 text is %d runes, must exceed 150", n)
+	if n := len([]rune(tooLongText)); n <= maxChars {
+		t.Fatalf("T67 text is %d runes, must exceed %d", n, maxChars)
+	}
+	if n := len(tokenize(tooLongText)); n <= maxTokens {
+		t.Fatalf("T67 text is %d tokens, must exceed %d", n, maxTokens)
 	}
 }
 

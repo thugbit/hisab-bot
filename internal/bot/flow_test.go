@@ -13,7 +13,7 @@ func (h *harness) toggle(chat int64, key string) {
 	h.pressData(chat, chat, h.f.screen(h.t, chat).ID, "fl:p:"+key)
 }
 
-// openSpend walks ➕ ثبت حساب → 💸 من خرج کردم from the main menu.
+// openSpend walks «ثبت حساب» → «من خرج کردم» from the main menu.
 func (h *harness) openSpend(chat int64) {
 	h.t.Helper()
 	h.start(chat)
@@ -44,7 +44,7 @@ func TestSpendSplitRules(t *testing.T) {
 			h := newHarness(t)
 			h.openSpend(ali)
 			who := h.f.screen(t, ali)
-			if who.Labels[0] != "✅ من" || who.Labels[1] != "⬜️ عرفان" || who.Labels[2] != "⬜️ ممد" {
+			if who.Labels[0] != toggleBtn(true, "من") || who.Labels[1] != toggleBtn(false, "عرفان") || who.Labels[2] != toggleBtn(false, "ممد") {
 				t.Fatalf("«من» must be pre-selected: %v", who.Labels)
 			}
 			for _, k := range c.toggle {
@@ -64,7 +64,7 @@ func TestSpendSplitRules(t *testing.T) {
 			if len(h.f.live(ali)) != 1 {
 				t.Fatalf("typed replies must be deleted: %s", dump(h.f.live(ali)))
 			}
-			contains(t, preview.Text, "🧾 تایید ثبت", "💸 خرج «بنزین» — ۷۰۰٬۰۰۰ تومان", "📊 بعد از ثبت:")
+			contains(t, preview.Text, glyphReceipt, "تایید ثبت", glyphSpend+" خرج «بنزین» — ۷۰۰٬۰۰۰ تومان", section("بعد از ثبت"))
 			for key, share := range c.want {
 				contains(t, preview.Text, h.b.displayName(key)+" "+money.Format(share)+" به تو بدهکار میشه")
 			}
@@ -74,7 +74,7 @@ func TestSpendSplitRules(t *testing.T) {
 					t.Errorf("%s owes ali %d, want %d", other, got, c.want[other])
 				}
 			}
-			contains(t, h.f.screen(t, ali).Text, "🧮 حیساب بات")
+			contains(t, h.f.screen(t, ali).Text, homeTitle)
 		})
 	}
 }
@@ -119,7 +119,7 @@ func TestOwedAndOweFlows(t *testing.T) {
 	}
 }
 
-// TestFlowBackAndCancel: every step has «🔙 بازگشت» to the previous step and «❌ لغو».
+// TestFlowBackAndCancel: every step has «بازگشت» to the previous step and «لغو».
 func TestFlowBackAndCancel(t *testing.T) {
 	h := newHarness(t)
 	h.openSpend(ali)
@@ -135,7 +135,7 @@ func TestFlowBackAndCancel(t *testing.T) {
 	contains(t, h.f.screen(t, ali).Text, "مبلغ")
 	h.press(ali, "بازگشت") // → participants, selection kept
 	who := h.f.screen(t, ali)
-	if who.Labels[1] != "✅ عرفان" {
+	if who.Labels[1] != toggleBtn(true, "عرفان") {
 		t.Fatalf("going back must keep the selection: %v", who.Labels)
 	}
 	h.press(ali, "بازگشت") // → type picker
@@ -157,13 +157,13 @@ func TestFlowBackAndCancel(t *testing.T) {
 	}
 	h.press(ali, "بدون توضیح")
 	h.press(ali, "لغو")
-	contains(t, h.f.screen(t, ali).Text, "🧮 حیساب بات")
+	contains(t, h.f.screen(t, ali).Text, homeTitle)
 	if h.net("mamad", "ali") != 0 {
 		t.Fatal("cancel wrote an entry")
 	}
 	// The cancelled flow is gone: stale forward navigation is refused.
 	h.pressData(ali, ali, h.f.screen(t, ali).ID, "nav:add.reason")
-	contains(t, h.f.screen(t, ali).Text, "🧮 حیساب بات")
+	contains(t, h.f.screen(t, ali).Text, homeTitle)
 }
 
 // TestFlowAmountErrors: a bad amount is reported in the same prompt message.
@@ -188,7 +188,7 @@ func TestFlowAmountErrors(t *testing.T) {
 		if cur.ID != prompt.ID {
 			t.Fatalf("%q: the error must be shown in the same prompt message", text)
 		}
-		contains(t, cur.Text, "⚠️", want)
+		contains(t, cur.Text, glyphFlag, want)
 		for _, m := range h.f.live(ali) {
 			if m.ID == id {
 				t.Fatalf("%q: the typed reply was not deleted", text)
@@ -214,11 +214,11 @@ func TestPreviewShowsBeforeAndAfter(t *testing.T) {
 	h.say(ali, "۷۴۰ کشیدم برای بنزین بین ممد و عرفان")
 	text := h.f.bots(ali)[0].Text
 	contains(t, text,
-		"۱) 💸 خرج «بنزین» — ۷۴۰٬۰۰۰ تومان",
+		"۱) "+glyphSpend+" خرج «بنزین» — ۷۴۰٬۰۰۰ تومان",
 		"سه‌نفره (تو، ممد، عرفان) ← نفری ۲۴۶٬۶۶۷",
-		"• ممد ۲۴۶٬۶۶۷ به تو بدهکار میشه",
-		"• عرفان ۲۴۶٬۶۶۷ به تو بدهکار میشه",
-		"📊 بعد از ثبت:",
+		glyphBullet+" ممد ۲۴۶٬۶۶۷ به تو بدهکار میشه",
+		glyphBullet+" عرفان ۲۴۶٬۶۶۷ به تو بدهکار میشه",
+		section("بعد از ثبت"),
 		"ممد: ۱۲۰٬۰۰۰ ← ۳۶۶٬۶۶۷ به تو بدهکار",
 		"عرفان: تو ۵۰٬۰۰۰ بدهکار بودی ← عرفان ۱۹۶٬۶۶۷ به تو بدهکار",
 	)

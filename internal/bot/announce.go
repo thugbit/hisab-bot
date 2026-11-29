@@ -10,7 +10,7 @@ import (
 )
 
 // announceText is what every member finds in their chat after the wipe.
-const announceText = "🎉 <b>نسخه ۳ حیساب بات آماده‌ست!</b>\n\nبرای شروع /start رو بزن."
+const announceText = textAnnounce
 
 // announceWipeCap bounds how far below the announcement the wipe reaches.
 const announceWipeCap = 5000
@@ -79,7 +79,7 @@ func (b *Bot) announceTo(ctx context.Context, m store.Member) error {
 	}
 
 	// A clean slate: the announcement is the only thing /start has to replace.
-	b.uiSave(m.ChatID, m.Key, uiState{Msg: last})
+	b.uiSave(m.ChatID, m.Key, uiState{Msg: last, Sent: b.now().Unix()})
 	return nil
 }
 

@@ -37,8 +37,8 @@ type Bot struct {
 	queues map[int64]*chatQueue
 	wg     sync.WaitGroup
 
-	denied sync.Map // user id -> day key of the last «⛔️ دسترسی نداری»
-	hinted sync.Map // chat id -> struct{}: «فقط متن 🙂» already shown this session
+	denied sync.Map // user id -> day key of the last «دسترسی نداری»
+	hinted sync.Map // chat id -> struct{}: «فقط متن» already shown this session
 
 	typingEvery time.Duration // how often the «typing…» indicator is refreshed
 	announceGap time.Duration // pause between Telegram calls while announcing
@@ -47,7 +47,8 @@ type Bot struct {
 	// schedule bookkeeping, written only by the scheduler goroutine
 	schedMu         sync.Mutex
 	lastSweepDay    int
-	lastReminderDay int
+	lastReminderDay int       // in-memory twin of the persisted metaReminderDay
+	lastRefresh     time.Time // when the 48-hour refresh last looked at every chat
 }
 
 // membersFile mirrors members.example.json exactly.
@@ -93,6 +94,10 @@ func New(cfg Config) (*Bot, error) {
 	logger, lw, err := logx.NewLogger(cfg.LogPath, cfg.LogLevel)
 	if err != nil {
 		return nil, fmt.Errorf("bot: logger: %w", err)
+	}
+
+	for _, w := range cfg.Warnings {
+		logger.Warn("config warning", "detail", w)
 	}
 
 	st, err := store.Open(cfg.DBPath)

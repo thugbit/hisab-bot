@@ -11,8 +11,8 @@ import (
 )
 
 // Screen ids. Every screen the user can navigate to has one; the parent map
-// below is static (no navigation stack), so «🔙 بازگشت» is always the same
-// place no matter how the user got there.
+// below is static (no navigation stack), so «بازگشت» is always the same place
+// no matter how the user got there.
 const (
 	scHome       = "home"
 	scBal        = "bal"
@@ -32,8 +32,8 @@ const (
 	// Card screens are never navigated to by id; a button on them leads away.
 	scConf  = "conf"  // confirmation card C1
 	scClar  = "clar"  // clarification card
-	scUnint = "unint" // «🤔 متوجه نشدم» card U1
-	scNote  = "note"  // a short notice card with only «🏠 منوی اصلی»
+	scUnint = "unint" // «متوجه نشدم» card U1
+	scNote  = "note"  // a short notice card with only «منوی اصلی»
 )
 
 type argKind int
@@ -67,7 +67,7 @@ var screenDefs = map[string]screenDef{
 	scRem:        {parent: scHome, noNav: true},
 }
 
-// parentOf is the screen «🔙 بازگشت» leads to. A member's history hangs off
+// parentOf is the screen «بازگشت» leads to. A member's history hangs off
 // the history picker, not off the advanced menu.
 func parentOf(screen, arg string) string {
 	if screen == scHist && arg != "" {
@@ -92,17 +92,17 @@ func btn(text, data string) telegram.InlineKeyboardButton {
 	return telegram.InlineKeyboardButton{Text: text, CallbackData: data}
 }
 
-// navRow is the «🔙 بازگشت» (and, two levels down, «🏠 منوی اصلی») row.
+// navRow is the back row: «بازگشت» and, two levels down, «منوی اصلی».
 func navRow(screen, arg string) []telegram.InlineKeyboardButton {
-	row := []telegram.InlineKeyboardButton{btn("🔙 بازگشت", "nav:"+parentOf(screen, arg))}
+	row := []telegram.InlineKeyboardButton{btn(btnBack, "nav:"+parentOf(screen, arg))}
 	if depth(screen, arg) >= 2 {
-		row = append(row, btn("🏠 منوی اصلی", "nav:home"))
+		row = append(row, btn(btnHome, "nav:home"))
 	}
 	return row
 }
 
 func homeRow() []telegram.InlineKeyboardButton {
-	return []telegram.InlineKeyboardButton{btn("🏠 منوی اصلی", "nav:home")}
+	return []telegram.InlineKeyboardButton{btn(btnHome, "nav:home")}
 }
 
 // esc makes user-controlled text safe inside an HTML message.
@@ -184,21 +184,20 @@ func (b *Bot) homeView(m *store.Member, st *uiState) view {
 	if len(st.Banners) > 0 {
 		sb.WriteString("\n")
 	}
-	sb.WriteString("<b>🧮 حیساب بات</b>\n")
-	sb.WriteString("👤 " + esc(m.DisplayName) + "\n\n")
-	sb.WriteString("<b>📊 خلاصه حساب‌ها</b>\n")
+	sb.WriteString(title(glyphBrand, nameApp) + " " + glyphDot + " " + esc(m.DisplayName) + "\n\n")
+	sb.WriteString(section("خلاصه حساب‌ها") + "\n")
 	sb.WriteString(b.summary(m.Key))
 	if m.CardStatus == "needs_review" {
-		sb.WriteString("\n⚠️ شماره کارتت معتبر به نظر نمیرسه، از تنظیمات اصلاحش کن\n")
+		sb.WriteString("\n" + textCardFlagged + "\n")
 	}
-	sb.WriteString("\n✍️ ثبت سریع: فقط بنویس، مثلاً «عرفان به من ۲۰۰ بستنی»")
+	sb.WriteString("\n" + quickEntryHint)
 
 	kb := [][]telegram.InlineKeyboardButton{
-		{btn("💰 موجودی و بدهی‌ها", "nav:"+scBal)},
-		{btn("🧰 جزئیات پیشرفته", "nav:"+scAdv)},
+		{btn(btnBalances, "nav:"+scBal)},
+		{btn(btnAdvanced, "nav:"+scAdv)},
 	}
 	if b.undoLive(st) {
-		kb = append(kb, []telegram.InlineKeyboardButton{btn("↩️ لغو آخرین ثبت", "undo:"+st.Undo.Group)})
+		kb = append(kb, []telegram.InlineKeyboardButton{btn(btnUndo, "undo:"+st.Undo.Group)})
 	}
 	return view{text: sb.String(), kb: kb}
 }
@@ -216,16 +215,16 @@ func (b *Bot) summary(me string) string {
 		switch {
 		case n > 0:
 			open++
-			sb.WriteString("🔴 به " + esc(o.DisplayName) + " " + money.Toman(n) + " بدهکاری\n")
+			sb.WriteString(oweLine(esc(o.DisplayName), money.Toman(n)) + "\n")
 		case n < 0:
 			open++
-			sb.WriteString("🟢 " + esc(o.DisplayName) + " " + money.Toman(-n) + " بهت بدهکاره\n")
+			sb.WriteString(owedLine(esc(o.DisplayName), money.Toman(-n)) + "\n")
 		default:
-			sb.WriteString("✅ با " + esc(o.DisplayName) + " حساب صافه\n")
+			sb.WriteString(evenLine(esc(o.DisplayName)) + "\n")
 		}
 	}
 	if open == 0 {
-		return "✅ با هیچکس حساب باز نداری\n"
+		return textAllSettled + "\n"
 	}
 	return sb.String()
 }
@@ -234,7 +233,7 @@ func (b *Bot) summary(me string) string {
 
 func (b *Bot) balView(m *store.Member) (view, bool) {
 	var sb strings.Builder
-	sb.WriteString("<b>💰 موجودی و بدهی‌ها</b>\n")
+	sb.WriteString(title(glyphBrand, nameBalances) + "\n")
 	var kb [][]telegram.InlineKeyboardButton
 	owedToMe := false
 	for _, o := range b.others(m.Key) {
@@ -245,40 +244,48 @@ func (b *Bot) balView(m *store.Member) (view, bool) {
 		sb.WriteString("\n")
 		switch {
 		case n > 0:
-			sb.WriteString("🔴 به " + esc(o.DisplayName) + " " + money.Toman(n) + " بدهکاری\n")
-			sb.WriteString(cardLine("کارت "+esc(o.DisplayName), o))
+			sb.WriteString(oweLine(esc(o.DisplayName), money.Toman(n)) + "\n")
+			sb.WriteString(cardLine("", o))
 		case n < 0:
-			sb.WriteString("🟢 " + esc(o.DisplayName) + " " + money.Toman(-n) + " بهت بدهکاره\n")
+			sb.WriteString(owedLine(esc(o.DisplayName), money.Toman(-n)) + "\n")
 			owedToMe = true
 		default:
-			sb.WriteString("✅ با " + esc(o.DisplayName) + " حساب صافه\n")
+			sb.WriteString(evenLine(esc(o.DisplayName)) + "\n")
 			continue
 		}
 		kb = append(kb, []telegram.InlineKeyboardButton{
-			btn("✅ با "+o.DisplayName+" تسویه کردم", "nav:"+scBalSettle+":"+o.Key)})
+			btn(settleBtn(o.DisplayName), "nav:"+scBalSettle+":"+o.Key)})
 	}
 	if owedToMe {
 		// One copy of my own card for whoever owes me, instead of one per block.
 		sb.WriteString("\n" + cardLine("کارت تو برای دریافت", *m))
 	}
 	kb = append(kb, navRow(scBal, ""))
-	return view{text: sb.String(), kb: kb}, true
+	return view{text: strings.TrimRight(sb.String(), "\n"), kb: kb}, true
 }
 
-// cardLine renders «💳 label: <code>number</code>» with the review flag.
+// cardLine renders a member's bank card. Without a label it is the one-liner
+// «🏦 <code>number</code>» that sits right under the debt line it belongs to;
+// with one, «🏦 label:» heads the number. A card that failed review (or is
+// missing) carries the flag.
 func cardLine(label string, m store.Member) string {
-	if m.Card == "" {
-		return "💳 " + label + ": کارت ثبت نشده ⚠️\n"
-	}
-	s := "💳 " + label + ":\n<code>" + esc(money.FormatCard(m.Card)) + "</code>"
+	flag := ""
 	if m.CardStatus == "needs_review" {
-		s += " ⚠️"
+		flag = " " + glyphFlag
 	}
-	return s + "\n"
+	switch {
+	case m.Card == "" && label == "":
+		return glyphCards + " کارت ثبت نشده " + glyphFlag + "\n"
+	case m.Card == "":
+		return glyphCards + " " + label + ": کارت ثبت نشده " + glyphFlag + "\n"
+	case label == "":
+		return glyphCards + " <code>" + esc(money.FormatCard(m.Card)) + "</code>" + flag + "\n"
+	}
+	return glyphCards + " " + label + ":\n<code>" + esc(money.FormatCard(m.Card)) + "</code>" + flag + "\n"
 }
 
 // balSettleView asks «کل حساب با X (N تومان) تسویه بشه؟». The amount shown is
-// the one frozen in the draft behind the «✅ بله» button.
+// the one frozen in the draft behind the «بله» button.
 func (b *Bot) balSettleView(m *store.Member, st *uiState) (view, bool) {
 	p, ok := b.pendingPayload(m, st, kindSettle)
 	if !ok || !b.isOther(m.Key, st.Arg) {
@@ -291,14 +298,14 @@ func (b *Bot) balSettleView(m *store.Member, st *uiState) (view, bool) {
 	name := esc(b.displayName(st.Arg))
 	var dir string
 	if n > 0 {
-		dir = "🔴 تو " + money.Toman(n) + " به " + name + " بدهکاری"
+		dir = youOweLine(name, money.Toman(n))
 	} else {
-		dir = "🟢 " + name + " " + money.Toman(-n) + " بهت بدهکاره"
+		dir = owedLine(name, money.Toman(-n))
 	}
-	text := "<b>کل حساب با " + name + " (" + money.Toman(abs64(n)) + ") تسویه بشه؟</b>\n\n" + dir +
+	text := title(glyphSettle, "کل حساب با "+name+" ("+money.Toman(abs64(n))+") تسویه بشه؟") + "\n\n" + dir +
 		"\nبعد از تسویه حساب شما صفر میشه."
 	return view{text: text, kb: [][]telegram.InlineKeyboardButton{
-		{btn("✅ بله", "ok:"+st.Pending)},
+		{btn(btnYes, "ok:"+st.Pending)},
 		navRow(scBalSettle, st.Arg),
 	}}, true
 }
@@ -306,22 +313,22 @@ func (b *Bot) balSettleView(m *store.Member, st *uiState) (view, bool) {
 // ---- advanced menu (§6.3) ----
 
 func (b *Bot) advView() view {
-	return view{text: "<b>🧰 جزئیات پیشرفته</b>\n\nثبت دستی، تاریخچه، کارت‌ها و تنظیمات", kb: [][]telegram.InlineKeyboardButton{
-		{btn("➕ ثبت حساب", "nav:"+scAdd)},
-		{btn("📜 تاریخچه حساب‌ها", "nav:"+scHist)},
-		{btn("💳 شماره کارت‌ها", "nav:"+scCards)},
-		{btn("⚙️ تنظیمات", "nav:"+scSet)},
+	return view{text: title(glyphAdvanced, nameAdvanced) + "\n\nثبت دستی، تاریخچه، کارت‌ها و تنظیمات", kb: [][]telegram.InlineKeyboardButton{
+		{btn(btnAdd, "nav:"+scAdd)},
+		{btn(btnHistory, "nav:"+scHist)},
+		{btn(btnCards, "nav:"+scCards)},
+		{btn(btnSettings, "nav:"+scSet)},
 		navRow(scAdv, ""),
 	}}
 }
 
 func (b *Bot) addPickerView() view {
 	return view{
-		text: "<b>➕ ثبت حساب</b>\n\nچه حسابی می‌خوای ثبت کنی؟",
+		text: title(glyphQuick, nameAdd) + "\n\nچه حسابی می‌خوای ثبت کنی؟",
 		kb: [][]telegram.InlineKeyboardButton{
-			{btn("💸 من خرج کردم", "fl:t:"+flowSpend)},
-			{btn("🟢 کسی به من بدهکاره", "fl:t:"+flowOwed)},
-			{btn("🔴 من به کسی بدهکارم", "fl:t:"+flowOwe)},
+			{btn(btnSpend, "fl:t:"+flowSpend)},
+			{btn(btnOwed, "fl:t:"+flowOwed)},
+			{btn(btnOwe, "fl:t:"+flowOwe)},
 			navRow(scAdd, ""),
 		},
 	}
@@ -338,7 +345,7 @@ func (b *Bot) histView(m *store.Member, other string) (view, bool) {
 			row = append(row, btn(o.DisplayName, "nav:"+scHist+":"+o.Key))
 		}
 		return view{
-			text: "<b>📜 تاریخچه حساب‌ها</b>\n\nتاریخچه با کی؟",
+			text: title(glyphHistory, nameHistory) + "\n\nتاریخچه با کی؟",
 			kb:   [][]telegram.InlineKeyboardButton{row, navRow(scHist, "")},
 		}, true
 	}
@@ -361,11 +368,11 @@ func (b *Bot) histView(m *store.Member, other string) (view, bool) {
 
 	name := esc(b.displayName(other))
 	var sb strings.Builder
-	sb.WriteString("<b>📜 تاریخچه با " + name + "</b>\n")
+	sb.WriteString(title(glyphHistory, "تاریخچه با "+name) + "\n")
 	if len(rows) == 0 {
 		sb.WriteString("\nهنوز حسابی ثبت نشده.\n")
 	} else {
-		sb.WriteString("(آخرین ۱۰ مورد)\n\n")
+		sb.WriteString("<i>(آخرین ۱۰ مورد)</i>\n\n")
 		for _, e := range rows {
 			sb.WriteString(b.historyLine(e, m.Key) + "\n")
 		}
@@ -378,14 +385,14 @@ func (b *Bot) histView(m *store.Member, other string) (view, bool) {
 			sb.WriteString("\nمانده از قبل: " + name + " " + money.Toman(-carry) + " به تو بدهکار بود\n")
 		}
 	}
-	sb.WriteString("\n")
+	sb.WriteString("\n" + section("جمع حساب") + "\n")
 	switch {
 	case net > 0:
-		sb.WriteString("<b>جمع حساب:</b> 🔴 تو " + money.Toman(net) + " به " + name + " بدهکاری")
+		sb.WriteString(youOweLine(name, money.Toman(net)))
 	case net < 0:
-		sb.WriteString("<b>جمع حساب:</b> 🟢 " + name + " " + money.Toman(-net) + " بهت بدهکاره")
+		sb.WriteString(owedLine(name, money.Toman(-net)))
 	default:
-		sb.WriteString("<b>جمع حساب:</b> ✅ حساب صافه")
+		sb.WriteString(glyphSettled + " حساب صافه")
 	}
 	return view{text: sb.String(), kb: [][]telegram.InlineKeyboardButton{navRow(scHist, other)}}, true
 }
@@ -395,7 +402,7 @@ func (b *Bot) histView(m *store.Member, other string) (view, bool) {
 func (b *Bot) historyLine(e store.Entry, me string) string {
 	day := jalali.FormatTime(e.CreatedAt.In(b.cfg.Location))
 	if e.Reason == store.SettleReason {
-		return day + " — ✅ تسویه کامل — " + money.Format(e.Amount)
+		return day + " — " + glyphSettle + " تسویه کامل — " + money.Format(e.Amount)
 	}
 	s := day + " — " + b.nameFor(e.Debtor, me) + " به " + b.nameFor(e.Creditor, me) + " " + money.Format(e.Amount)
 	if e.Reason != "" && e.Reason != dashReason {
@@ -408,7 +415,7 @@ func (b *Bot) historyLine(e store.Entry, me string) string {
 
 func (b *Bot) cardsView(m *store.Member) view {
 	var sb strings.Builder
-	sb.WriteString("<b>💳 شماره کارت‌ها</b>\n")
+	sb.WriteString(title(glyphCards, nameCards) + "\n")
 	for _, x := range b.snapshot() {
 		sb.WriteString("\n" + esc(x.DisplayName))
 		if x.Key == m.Key {
@@ -416,45 +423,45 @@ func (b *Bot) cardsView(m *store.Member) view {
 		}
 		switch {
 		case x.Card == "":
-			sb.WriteString(" ⚠️\nکارت ثبت نشده\n")
+			sb.WriteString(" " + glyphFlag + "\nکارت ثبت نشده\n")
 		case x.CardStatus == "needs_review":
-			sb.WriteString(" ⚠️\n<code>" + esc(money.FormatCard(x.Card)) + "</code>\n")
+			sb.WriteString(" " + glyphFlag + "\n<code>" + esc(money.FormatCard(x.Card)) + "</code>\n")
 		default:
 			sb.WriteString("\n<code>" + esc(money.FormatCard(x.Card)) + "</code>\n")
 		}
 	}
-	return view{text: sb.String(), kb: [][]telegram.InlineKeyboardButton{navRow(scCards, "")}}
+	return view{text: strings.TrimRight(sb.String(), "\n"), kb: [][]telegram.InlineKeyboardButton{navRow(scCards, "")}}
 }
 
 // ---- settings (§6.3.4) ----
 
 func (b *Bot) settingsView(st *uiState) view {
-	text := "<b>⚙️ تنظیمات</b>\n\nشماره کارتت رو اینجا عوض کن؛ همه اعضا همین شماره رو برای واریز می‌بینن."
+	text := title(glyphSettings, nameSettings) + "\n\nشماره کارتت رو اینجا عوض کن؛ همه اعضا همین شماره رو برای واریز می‌بینن."
 	if st.Hint != "" {
 		text += "\n\n" + st.Hint
 	}
 	return view{text: text, kb: [][]telegram.InlineKeyboardButton{
-		{btn("✏️ تغییر شماره کارت من", "nav:"+scSetCard)},
+		{btn(btnEditCard, "nav:"+scSetCard)},
 		navRow(scSet, ""),
 	}}
 }
 
 func (b *Bot) setCardView(m *store.Member, st *uiState) view {
 	var sb strings.Builder
-	sb.WriteString("<b>✏️ تغییر شماره کارت</b>\n\n")
+	sb.WriteString(title(glyphEdit, nameEditCard) + "\n\n")
 	if m.Card != "" {
 		sb.WriteString("کارت فعلی:\n<code>" + esc(money.FormatCard(m.Card)) + "</code>\n\n")
 	}
 	sb.WriteString("شماره کارت ۱۶ رقمی جدیدت رو بفرست.")
 	if st.Err != "" {
-		sb.WriteString("\n\n⚠️ " + esc(st.Err))
+		sb.WriteString("\n\n" + glyphFlag + " " + esc(st.Err))
 	}
 	return view{text: sb.String(), kb: [][]telegram.InlineKeyboardButton{navRow(scSetCard, "")}}
 }
 
 // ---- notices ----
 
-// unintView is U1: «🤔 متوجه نشدم», one specific hint and an example.
+// unintView is U1: «متوجه نشدم», one specific hint and an example.
 func (b *Bot) unintView(st *uiState) view {
 	return view{text: st.Hint, kb: [][]telegram.InlineKeyboardButton{homeRow()}}
 }
@@ -465,13 +472,13 @@ const unintExample = "دوباره بنویس، مثلاً: «عرفان به م
 func unintText(hint string) string {
 	hint = strings.TrimSpace(hint)
 	if strings.Contains(hint, "مثلاً") { // already a complete card
-		if !strings.HasPrefix(hint, "🤔") {
-			hint = "🤔 " + hint
+		if !strings.HasPrefix(hint, glyphUnint) {
+			hint = glyphUnint + " " + hint
 		}
 		return esc(hint)
 	}
 	var sb strings.Builder
-	sb.WriteString("<b>🤔 متوجه نشدم</b>\n")
+	sb.WriteString(title(glyphUnint, "متوجه نشدم") + "\n")
 	if hint != "" && !strings.Contains(hint, "متوجه نشدم") {
 		sb.WriteString(esc(hint) + "\n")
 	}
@@ -481,8 +488,8 @@ func unintText(hint string) string {
 
 // ---- weekly reminder (§10) ----
 
-// debtsOf lists what me owes, with the creditor, largest first not required:
-// member-key order keeps the screen stable.
+// debtsOf lists everybody me owes, with the amount, in member-key order so
+// the screen stays stable.
 func (b *Bot) debtsOf(me string) []debt {
 	var out []debt
 	for _, o := range b.others(me) {
@@ -506,23 +513,15 @@ func (b *Bot) reminderView(m *store.Member) (view, bool) {
 	}
 	var sb strings.Builder
 	var kb [][]telegram.InlineKeyboardButton
-	if len(debts) == 1 {
-		d := debts[0]
-		sb.WriteString("<b>⏰ یادآوری هفتگی:</b> به " + esc(d.to.DisplayName) + " " + money.Toman(d.amount) + " بدهکاری\n")
-		sb.WriteString(cardLine("کارت "+esc(d.to.DisplayName), d.to))
-	} else {
-		sb.WriteString("<b>⏰ یادآوری هفتگی:</b>\n")
-		for _, d := range debts {
-			sb.WriteString("\nبه " + esc(d.to.DisplayName) + " " + money.Toman(d.amount) + " بدهکاری\n")
-			sb.WriteString(cardLine("کارت "+esc(d.to.DisplayName), d.to))
-		}
-	}
+	sb.WriteString(title(glyphReminder, nameReminder) + "\n")
 	for _, d := range debts {
+		sb.WriteString("\n" + oweLine(esc(d.to.DisplayName), money.Toman(d.amount)) + "\n")
+		sb.WriteString(cardLine("", d.to))
 		kb = append(kb, []telegram.InlineKeyboardButton{
-			btn("✅ با "+d.to.DisplayName+" تسویه کردم", "nav:"+scBalSettle+":"+d.to.Key)})
+			btn(settleBtn(d.to.DisplayName), "nav:"+scBalSettle+":"+d.to.Key)})
 	}
 	kb = append(kb, homeRow())
-	return view{text: sb.String(), kb: kb}, true
+	return view{text: strings.TrimRight(sb.String(), "\n"), kb: kb}, true
 }
 
 func abs64(n int64) int64 {

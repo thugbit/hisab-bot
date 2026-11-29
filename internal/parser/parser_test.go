@@ -186,7 +186,7 @@ var goldenCorpus = []goldenRow{
 	{"T69", "stranger", "سلام", Unintelligible, ReasonAccess, 0, nil, 0, 0, nil, nil, false},
 
 	// ---- §8.1 length gates ----
-	{"T70", "ali", strings.Repeat("سالممد ", 30), Unintelligible, ReasonTooLong, 0, nil, 0, 0, nil, nil, false},
+	{"T70", "ali", strings.Repeat("سالممد ", 50), Unintelligible, ReasonTooLong, 0, nil, 0, 0, nil, nil, false},
 	{"T71", "ali", "", Unintelligible, ReasonAmbiguous, 0, nil, 0, 0, nil, nil, false},
 
 	// ---- mixed / regression ----
@@ -335,8 +335,8 @@ func assertInvariants(t *testing.T, r Result, sender string, m *Members) {
 		if l.Amount <= 0 || l.Amount > opt.MaxAmount {
 			t.Errorf("amount out of bounds: %d", l.Amount)
 		}
-		if n := len([]rune(l.Reason)); n > 40 {
-			t.Errorf("reason longer than 40 runes: %d", n)
+		if n := len([]rune(l.Reason)); n > maxReasonLen {
+			t.Errorf("reason longer than %d runes: %d", maxReasonLen, n)
 		}
 	}
 }

@@ -16,13 +16,13 @@ func TestMainMenuLayout(t *testing.T) {
 	h := newHarness(t)
 	menu := h.start(ali)
 
-	if len(menu.Labels) != 2 || menu.Labels[0] != "💰 موجودی و بدهی‌ها" || menu.Labels[1] != "🧰 جزئیات پیشرفته" {
+	if len(menu.Labels) != 2 || menu.Labels[0] != btnBalances || menu.Labels[1] != btnAdvanced {
 		t.Fatalf("the main menu has exactly two buttons: %v", menu.Labels)
 	}
 	contains(t, menu.Text,
-		"🧮 حیساب بات", "👤 علی", "📊 خلاصه حساب‌ها",
-		"✅ با هیچکس حساب باز نداری",
-		"✍️ ثبت سریع: فقط بنویس، مثلاً «عرفان به من ۲۰۰ بستنی»")
+		homeTitle+" "+glyphDot+" علی", section("خلاصه حساب‌ها"),
+		textAllSettled,
+		quickEntryHint)
 	if regexp.MustCompile(`[0-9۰-۹]{2,4}[/.\-][0-9۰-۹]{1,2}[/.\-][0-9۰-۹]{1,2}`).MatchString(menu.Text) {
 		t.Fatalf("no dates anywhere but History: %s", menu.Text)
 	}
@@ -33,19 +33,19 @@ func TestMainMenuLayout(t *testing.T) {
 	)
 	h.say(ali, "/start")
 	menu = h.f.screen(t, ali)
-	contains(t, menu.Text, "🔴 به ممد ۱۰۰٬۰۰۰ تومان بدهکاری", "🟢 عرفان ۲۳۴٬۰۰۰ تومان بهت بدهکاره")
+	contains(t, menu.Text, glyphOwe+" به ممد ۱۰۰٬۰۰۰ تومان بدهکاری", glyphOwed+" عرفان ۲۳۴٬۰۰۰ تومان بهت بدهکاره")
 	notContains(t, menu.Text, "هیچکس")
 
-	// One zero pair among open ones: «✅ با X حساب صافه».
+	// One zero pair among open ones: «▫️ با X حساب صافه».
 	h.seed(store.Entry{Debtor: "mamad", Creditor: "ali", Amount: 100000})
 	h.say(ali, "/start")
-	contains(t, h.f.screen(t, ali).Text, "🟢 عرفان ۲۳۴٬۰۰۰ تومان بهت بدهکاره", "✅ با ممد حساب صافه")
+	contains(t, h.f.screen(t, ali).Text, glyphOwed+" عرفان ۲۳۴٬۰۰۰ تومان بهت بدهکاره", glyphSettled+" با ممد حساب صافه")
 }
 
 // TestNeedsReviewWarning: shown to the owner of the card, on every menu render.
 func TestNeedsReviewWarning(t *testing.T) {
 	h := newHarness(t)
-	const warn = "⚠️ شماره کارتت معتبر به نظر نمیرسه، از تنظیمات اصلاحش کن"
+	const warn = glyphFlag + " شماره کارتت معتبر به نظر نمیرسه، از تنظیمات اصلاحش کن"
 	contains(t, h.start(erfan).Text, warn)
 	notContains(t, h.start(ali).Text, warn)
 	h.press(erfan, "جزئیات")
@@ -65,11 +65,11 @@ func TestBalancesAndSettleButton(t *testing.T) {
 	h.press(ali, "موجودی و بدهی‌ها")
 	bal := h.f.screen(t, ali)
 	contains(t, bal.Text,
-		"🔴 به ممد ۱۰۰٬۰۰۰ تومان بدهکاری",
+		glyphOwe+" به ممد ۱۰۰٬۰۰۰ تومان بدهکاری",
 		"<code>6037 9999 9888 8777</code>", // the creditor's card, tap-to-copy
-		"🟢 عرفان ۲۳۴٬۰۰۰ تومان بهت بدهکاره",
+		glyphOwed+" عرفان ۲۳۴٬۰۰۰ تومان بهت بدهکاره",
 		"<code>6037 9912 3456 7893</code>") // Ali is the creditor of Erfan's debt
-	for _, want := range []string{"✅ با ممد تسویه کردم", "✅ با عرفان تسویه کردم", "🔙 بازگشت"} {
+	for _, want := range []string{settleBtn("ممد"), settleBtn("عرفان"), btnBack} {
 		if !h.hasButton(ali, want) {
 			t.Errorf("balances screen lacks %q: %v", want, bal.Labels)
 		}
@@ -81,7 +81,7 @@ func TestBalancesAndSettleButton(t *testing.T) {
 	h.press(ali, "با ممد تسویه کردم")
 	conf := h.f.screen(t, ali)
 	contains(t, conf.Text, "کل حساب با ممد (۱۰۰٬۰۰۰ تومان) تسویه بشه؟")
-	for _, want := range []string{"✅ بله", "🔙 بازگشت", "🏠 منوی اصلی"} {
+	for _, want := range []string{btnYes, btnBack, btnHome} {
 		if !h.hasButton(ali, want) {
 			t.Errorf("settle confirmation lacks %q: %v", want, conf.Labels)
 		}
@@ -89,7 +89,7 @@ func TestBalancesAndSettleButton(t *testing.T) {
 
 	// Back goes to the balances screen, not further.
 	h.press(ali, "بازگشت")
-	contains(t, h.f.screen(t, ali).Text, "💰 موجودی و بدهی‌ها")
+	contains(t, h.f.screen(t, ali).Text, title(glyphBrand, nameBalances))
 
 	// Confirm: settled, Mamad notified, undo offered.
 	h.press(ali, "با ممد تسویه کردم")
@@ -100,8 +100,8 @@ func TestBalancesAndSettleButton(t *testing.T) {
 	if h.net("erfan", "ali") != 234000 {
 		t.Fatal("settling with Mamad touched the Erfan pair")
 	}
-	contains(t, h.f.screen(t, ali).Text, "🧮 حیساب بات", "✅ با ممد حساب صافه")
-	contains(t, h.f.screen(t, mamad).Text, "🔔 علی حسابش رو با تو تسویه کرد (۱۰۰٬۰۰۰ تومان)")
+	contains(t, h.f.screen(t, ali).Text, homeTitle, glyphSettled+" با ممد حساب صافه")
+	contains(t, h.f.screen(t, mamad).Text, glyphBanner+" علی حسابش رو با تو تسویه کرد (۱۰۰٬۰۰۰ تومان)")
 	if !h.hasButton(ali, "لغو آخرین ثبت") {
 		t.Fatal("a settlement can be undone too")
 	}
@@ -122,7 +122,7 @@ func TestSettleRefusesAStaleAmount(t *testing.T) {
 		t.Fatalf("a stale settlement changed the net to %d", h.net("ali", "mamad"))
 	}
 	contains(t, h.f.lastAnswer(), "حساب تغییر کرده")
-	contains(t, h.f.screen(t, ali).Text, "🔴 به ممد ۱۵۰٬۰۰۰ تومان بدهکاری")
+	contains(t, h.f.screen(t, ali).Text, glyphOwe+" به ممد ۱۵۰٬۰۰۰ تومان بدهکاری")
 }
 
 // TestSettleByText is §8.7: the card shows the net and that it becomes zero.
@@ -134,7 +134,7 @@ func TestSettleByText(t *testing.T) {
 	)
 	h.say(ali, "با ممد تسویه کردم")
 	card := h.f.bots(ali)[0]
-	contains(t, card.Text, "🧾 تایید تسویه", "ممد", "۱۰۰٬۰۰۰ تومان", "صفر میشه")
+	contains(t, card.Text, glyphSettle+" <b>تایید تسویه</b>", "ممد", "۱۰۰٬۰۰۰ تومان", "صفر میشه")
 	notContains(t, card.Text, "عرفان")
 	h.pressOK(ali)
 	if h.net("ali", "mamad") != 0 || h.net("erfan", "ali") != 40000 {
@@ -157,7 +157,7 @@ func TestSettleByText(t *testing.T) {
 	clar := h.f.bots(ali)[0]
 	contains(t, clar.Text, "با کی تسویه کنیم؟")
 	h.press(ali, "ممد")
-	contains(t, h.f.bots(ali)[0].Text, "🧾 تایید تسویه")
+	contains(t, h.f.bots(ali)[0].Text, glyphSettle+" <b>تایید تسویه</b>")
 	h.pressOK(ali)
 	if h.net("ali", "mamad") != 0 || h.net("erfan", "ali") != 9000 {
 		t.Fatal("picking Mamad settled the wrong pair")
@@ -189,12 +189,12 @@ func TestHistoryIsPerPair(t *testing.T) {
 	text := h.f.screen(t, ali).Text
 	contains(t, text,
 		"۱۴۰۵/۰۹/۰۷ — عرفان به تو ۲۰۰٬۰۰۰ — بستنی (ثبت: تو)",
-		"۱۴۰۵/۰۹/۰۷ — ✅ تسویه کامل — ۲۰۰٬۰۰۰",
+		"۱۴۰۵/۰۹/۰۷ — "+glyphSettle+" تسویه کامل — ۲۰۰٬۰۰۰",
 		"عرفان به تو ۵٬۰۰۰ — &lt;b&gt;سس&lt;/b&gt; (ثبت: عرفان)", // user text is escaped
-		"جمع حساب:", "عرفان ۵٬۰۰۰ تومان بهت بدهکاره")
+		section("جمع حساب"), "عرفان ۵٬۰۰۰ تومان بهت بدهکاره")
 	notContains(t, text, "پیتزا", "تاکسی", "ممد")
 	if !h.hasButton(ali, "بازگشت") || !h.hasButton(ali, "منوی اصلی") {
-		t.Fatal("history needs «🔙 بازگشت» and «🏠 منوی اصلی»")
+		t.Fatal("history needs «بازگشت» and «منوی اصلی»")
 	}
 
 	h.press(ali, "بازگشت") // to the picker
@@ -237,8 +237,8 @@ func TestCardsScreen(t *testing.T) {
 		"<code>6037 9912 3456 7893</code>", // everyone's card, in <code>
 		"<code>6037 9911 1111 1111</code>",
 		"<code>6037 9999 9888 8777</code>",
-		"عرفان ⚠️") // the needs_review flag
-	notContains(t, text, "علی ⚠️", "ممد ⚠️")
+		"عرفان "+glyphFlag) // the needs_review flag
+	notContains(t, text, "علی "+glyphFlag, "ممد "+glyphFlag)
 	if !h.hasButton(ali, "بازگشت") || !h.hasButton(ali, "منوی اصلی") {
 		t.Fatal("the cards screen needs back and home")
 	}
@@ -265,7 +265,7 @@ func TestChangeCard(t *testing.T) {
 		if cur.ID != prompt.ID {
 			t.Fatalf("%q: errors belong in the same prompt message", in)
 		}
-		contains(t, cur.Text, "⚠️", want)
+		contains(t, cur.Text, glyphFlag, want)
 		for _, m := range h.f.live(erfan) {
 			if m.ID == id {
 				t.Fatalf("%q: the user's reply was not deleted", in)
@@ -282,7 +282,7 @@ func TestChangeCard(t *testing.T) {
 	if m.Card != cardNew || m.CardStatus != "ok" {
 		t.Fatalf("card after the edit = %q (%s)", m.Card, m.CardStatus)
 	}
-	contains(t, h.f.screen(t, erfan).Text, "⚙️ تنظیمات", "ذخیره شد")
+	contains(t, h.f.screen(t, erfan).Text, title(glyphSettings, nameSettings), "ذخیره شد")
 	if len(h.f.live(erfan)) != 1 {
 		t.Fatalf("chat: %s", dump(h.f.live(erfan)))
 	}
@@ -331,13 +331,13 @@ func TestClarificationCards(t *testing.T) {
 	// Case 1: one member, an amount, no direction.
 	h.say(ali, "ممد ۱۰۰ بستنی")
 	clar := h.f.bots(ali)[0]
-	want := []string{"🟢 ممد کل ۱۰۰٬۰۰۰ رو بهم بدهکاره", "➗ نصف‌نصف (من و ممد)", "🔴 من به ممد بدهکارم", "❌ لغو"}
+	want := []string{glyphOwed + " ممد کل ۱۰۰٬۰۰۰ رو بهم بدهکاره", glyphSplit + " نصف‌نصف (من و ممد)", glyphOwe + " من به ممد بدهکارم", btnCancel}
 	if strings.Join(clar.Labels, "|") != strings.Join(want, "|") {
 		t.Fatalf("case 1 buttons = %v", clar.Labels)
 	}
 	h.press(ali, "نصف‌نصف")
 	card := h.f.bots(ali)[0]
-	contains(t, card.Text, "🧾 تایید ثبت", "ممد ۵۰٬۰۰۰ به تو بدهکار میشه")
+	contains(t, card.Text, glyphReceipt, "تایید ثبت", "ممد ۵۰٬۰۰۰ به تو بدهکار میشه")
 	if len(h.f.live(ali)) != 2 {
 		t.Fatalf("T1 stays while the clarification turns into the card: %s", dump(h.f.live(ali)))
 	}
@@ -357,11 +357,11 @@ func TestClarificationCards(t *testing.T) {
 	// Case 2: «N تومن». The direction was stated, so after the scale comes the card.
 	h.say(ali, "یه تومن ممد به من")
 	small := h.f.bots(ali)[0]
-	if strings.Join(small.Labels, "|") != "۱ هزار تومان|۱ میلیون تومان|❌ لغو" {
+	if strings.Join(small.Labels, "|") != "۱ هزار تومان|۱ میلیون تومان|"+btnCancel {
 		t.Fatalf("case 2 buttons = %v", small.Labels)
 	}
 	h.press(ali, "میلیون")
-	contains(t, h.f.bots(ali)[0].Text, "🧾 تایید ثبت", "ممد ۱٬۰۰۰٬۰۰۰ به تو بدهکار میشه")
+	contains(t, h.f.bots(ali)[0].Text, glyphReceipt, "تایید ثبت", "ممد ۱٬۰۰۰٬۰۰۰ به تو بدهکار میشه")
 	h.pressOK(ali)
 	if h.net("mamad", "ali") != 50000-100000+1000000 {
 		t.Fatalf("small-toman recorded %d", h.net("mamad", "ali"))
@@ -370,7 +370,7 @@ func TestClarificationCards(t *testing.T) {
 	// Case 2 without a stated direction asks who owes whom after the scale.
 	h.say(ali, "ممد ۲ تومن")
 	h.press(ali, "هزار")
-	contains(t, h.f.bots(ali)[0].Text, "🤔", "ممد — ۲٬۰۰۰ تومان")
+	contains(t, h.f.bots(ali)[0].Text, glyphClarify, "ممد — ۲٬۰۰۰ تومان")
 	h.press(ali, "من به ممد بدهکارم")
 	h.pressOK(ali)
 	if h.net("mamad", "ali") != 50000-100000+1000000-2000 {
@@ -380,7 +380,7 @@ func TestClarificationCards(t *testing.T) {
 	// Case 3: several members, an owes-me marker, no «هرکدوم».
 	h.say(ali, "ممد و عرفان ۲۰۰ به من")
 	split := h.f.bots(ali)[0]
-	if strings.Join(split.Labels, "|") != "هر نفر ۲۰۰٬۰۰۰|۲۰۰٬۰۰۰ بین‌شون تقسیم|❌ لغو" {
+	if strings.Join(split.Labels, "|") != "هر نفر ۲۰۰٬۰۰۰|۲۰۰٬۰۰۰ بین‌شون تقسیم|"+btnCancel {
 		t.Fatalf("case 3 buttons = %v", split.Labels)
 	}
 	h.press(ali, "بین‌شون")
@@ -403,7 +403,7 @@ func TestUndo(t *testing.T) {
 	h := newHarness(t)
 	h.say(ali, "عرفان به من ۲۰۰ بستنی")
 	h.pressOK(ali)
-	if !h.hasButton(ali, "↩️ لغو آخرین ثبت") {
+	if !h.hasButton(ali, btnUndo) {
 		t.Fatal("no undo button after a confirmation")
 	}
 	undo := h.dataOf(ali, "لغو آخرین ثبت")
@@ -432,7 +432,7 @@ func TestUndo(t *testing.T) {
 	if len(h.f.screen(t, ali).Labels) != 2 {
 		t.Fatalf("menu buttons after undo: %v", h.f.screen(t, ali).Labels)
 	}
-	contains(t, h.f.screen(t, erfan).Text, "🔔 علی این ثبت رو لغو کرد", "۲۰۰٬۰۰۰")
+	contains(t, h.f.screen(t, erfan).Text, glyphBanner+" علی این ثبت رو لغو کرد", "۲۰۰٬۰۰۰")
 
 	// A second press finds nothing to undo.
 	h.pressData(ali, ali, h.f.screen(t, ali).ID, undo)
@@ -503,7 +503,7 @@ func TestNotificationPushesToAnIdleMember(t *testing.T) {
 	if len(live) != 1 || live[0].ID == oldMenu.ID {
 		t.Fatalf("an idle member gets a fresh menu replacing the old screen: %s", dump(live))
 	}
-	contains(t, live[0].Text, "🔔 علی ثبت کرد: تو ۲۰۰٬۰۰۰ بهش بدهکار شدی (بستنی)", "🧮 حیساب بات")
+	contains(t, live[0].Text, glyphBanner+" علی ثبت کرد: تو ۲۰۰٬۰۰۰ بهش بدهکار شدی (بستنی)", homeTitle)
 	if len(live[0].Labels) != 2 {
 		t.Fatalf("the pushed menu has two buttons: %v", live[0].Labels)
 	}
@@ -514,7 +514,7 @@ func TestNotificationPushesToAnIdleMember(t *testing.T) {
 	// The banner shows once.
 	h.press(erfan, "موجودی")
 	h.press(erfan, "بازگشت")
-	notContains(t, h.f.screen(t, erfan).Text, "🔔")
+	notContains(t, h.f.screen(t, erfan).Text, glyphBanner)
 }
 
 func TestNotificationIsQueuedForABusyMember(t *testing.T) {
@@ -533,7 +533,7 @@ func TestNotificationIsQueuedForABusyMember(t *testing.T) {
 	// Once the card is dealt with, the main menu shows the queued banner.
 	h.press(erfan, "لغو")
 	menu := h.f.screen(t, erfan)
-	contains(t, menu.Text, "🔔 علی ثبت کرد: تو ۲۰۰٬۰۰۰ بهش بدهکار شدی (بستنی)")
+	contains(t, menu.Text, glyphBanner+" علی ثبت کرد: تو ۲۰۰٬۰۰۰ بهش بدهکار شدی (بستنی)")
 
 	// Mid button-flow counts as busy too.
 	h.press(erfan, "جزئیات")
@@ -546,14 +546,14 @@ func TestNotificationIsQueuedForABusyMember(t *testing.T) {
 		t.Fatalf("the flow screen was replaced")
 	}
 	h.press(erfan, "لغو")
-	notContains(t, h.f.screen(t, erfan).Text, "🔔")
+	notContains(t, h.f.screen(t, erfan).Text, glyphBanner)
 }
 
 func TestNotificationBannersFromBothDirections(t *testing.T) {
 	h := newHarness(t)
 	h.say(erfan, "من به علی ۱۵۰ بدهکارم بابت سیگار")
 	h.pressOK(erfan)
-	contains(t, h.f.screen(t, ali).Text, "🔔 عرفان ثبت کرد: ۱۵۰٬۰۰۰ بهت بدهکار شد (سیگار)")
+	contains(t, h.f.screen(t, ali).Text, glyphBanner+" عرفان ثبت کرد: ۱۵۰٬۰۰۰ بهت بدهکار شد (سیگار)")
 }
 
 // ---- §10 weekly reminder ----
@@ -581,8 +581,8 @@ func TestWeeklyReminder(t *testing.T) {
 	if rem.ID == oldMenu.ID {
 		t.Fatal("the reminder is a fresh message")
 	}
-	contains(t, rem.Text, "⏰ یادآوری هفتگی:", "به ممد ۱۰۰٬۰۰۰ تومان بدهکاری", "<code>6037 9999 9888 8777</code>")
-	if strings.Join(rem.Labels, "|") != "✅ با ممد تسویه کردم|🏠 منوی اصلی" {
+	contains(t, rem.Text, glyphReminder+" <b>یادآوری هفتگی</b>", "به ممد ۱۰۰٬۰۰۰ تومان بدهکاری", "<code>6037 9999 9888 8777</code>")
+	if strings.Join(rem.Labels, "|") != settleBtn("ممد")+"|"+btnHome {
 		t.Fatalf("reminder buttons = %v", rem.Labels)
 	}
 	// Mamad owes nobody: no reminder. Erfan owes nobody either (Ali owes him nothing).
@@ -616,7 +616,7 @@ func TestWeeklyReminderQueuedWhenBusy(t *testing.T) {
 	h.b.wait()
 	contains(t, h.f.bots(erfan)[0].Text, "تایید ثبت") // card untouched
 	h.press(erfan, "لغو")
-	contains(t, h.f.screen(t, erfan).Text, "⏰ یادآوری هفتگی: به ممد")
+	contains(t, h.f.screen(t, erfan).Text, glyphReminder+" <b>یادآوری هفتگی</b>: به ممد")
 }
 
 // TestAbandonedFlowDoesNotHideNotifications: "busy" is only true while the
@@ -637,7 +637,7 @@ func TestAbandonedFlowDoesNotHideNotifications(t *testing.T) {
 	if cur.ID == flowScreen.ID {
 		t.Fatal("an abandoned flow must not block the push")
 	}
-	contains(t, cur.Text, "🔔 علی ثبت کرد", "🧮 حیساب بات")
+	contains(t, cur.Text, glyphBanner+" علی ثبت کرد", homeTitle)
 
 	// An abandoned card (15 minutes, never pressed) is replaced too.
 	h.say(erfan, "ممد به من ۵۰ پیتزا")
@@ -646,5 +646,5 @@ func TestAbandonedFlowDoesNotHideNotifications(t *testing.T) {
 	h.pressOK(ali)
 	cur = h.f.screen(t, erfan)
 	notContains(t, cur.Text, "تایید ثبت")
-	contains(t, cur.Text, "🔔 علی ثبت کرد")
+	contains(t, cur.Text, glyphBanner+" علی ثبت کرد")
 }

@@ -89,6 +89,26 @@ func TestTextIsSentAsHTML(t *testing.T) {
 	}
 }
 
+// TestSilentSend: only SendMessageSilent asks Telegram not to notify.
+func TestSilentSend(t *testing.T) {
+	var got []any
+	c := fakeServer(t, func(method string, req map[string]any) (any, int) {
+		if method == "sendMessage" {
+			got = append(got, req["disable_notification"])
+		}
+		return map[string]any{"message_id": 5}, 0
+	})
+	if _, err := c.SendMessage(context.Background(), 1, "loud", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SendMessageSilent(context.Background(), 1, "quiet", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != nil || got[1] != true {
+		t.Fatalf("disable_notification per send = %v, want [<absent> true]", got)
+	}
+}
+
 func TestDeleteMessagesBatchLimit(t *testing.T) {
 	var ids []any
 	c := fakeServer(t, func(method string, req map[string]any) (any, int) {

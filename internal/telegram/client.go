@@ -131,6 +131,18 @@ const ParseMode = "HTML"
 
 // SendMessage sends an HTML text message with an optional inline keyboard.
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, kb [][]InlineKeyboardButton) (*Message, error) {
+	return c.sendMessage(ctx, chatID, text, kb, false)
+}
+
+// SendMessageSilent is SendMessage with disable_notification set: the message
+// arrives without a sound or a vibration. The housekeeping that re-sends a
+// screen before Telegram's 48-hour delete limit uses it, so the user's phone
+// stays quiet for something they did not ask for.
+func (c *Client) SendMessageSilent(ctx context.Context, chatID int64, text string, kb [][]InlineKeyboardButton) (*Message, error) {
+	return c.sendMessage(ctx, chatID, text, kb, true)
+}
+
+func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, kb [][]InlineKeyboardButton, silent bool) (*Message, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
@@ -139,6 +151,9 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, kb 
 		"text":                     text,
 		"parse_mode":               ParseMode,
 		"disable_web_page_preview": true,
+	}
+	if silent {
+		payload["disable_notification"] = true
 	}
 	if len(kb) > 0 {
 		payload["reply_markup"] = InlineKeyboardMarkup{InlineKeyboard: kb}

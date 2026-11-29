@@ -33,6 +33,8 @@ type fmsg struct {
 	Text    string
 	Data    []string // callback_data in keyboard order
 	Labels  []string // button labels in keyboard order
+	Silent  bool     // sent with disable_notification
+	Rows    []int    // buttons per keyboard row
 }
 
 type fakeAPI struct {
@@ -110,7 +112,8 @@ func (f *fakeAPI) handle(w http.ResponseWriter, r *http.Request) {
 		text := str(req["text"])
 		f.checkText(text, req)
 		f.nextID++
-		f.put(chat, &fmsg{ID: f.nextID, FromBot: true, Text: text, Data: callbackData(req), Labels: callbackLabels(req)})
+		f.put(chat, &fmsg{ID: f.nextID, FromBot: true, Text: text, Data: callbackData(req), Labels: callbackLabels(req),
+			Silent: req["disable_notification"] == true, Rows: rowSizes(req)})
 		writeJSON(w, map[string]any{"message_id": f.nextID, "chat": map[string]any{"id": chat, "type": "private"}, "date": 1})
 
 	case "editMessageText":
@@ -122,7 +125,7 @@ func (f *fakeAPI) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		text := str(req["text"])
 		f.checkText(text, req)
-		next := &fmsg{ID: id, FromBot: true, Text: text, Data: callbackData(req), Labels: callbackLabels(req)}
+		next := &fmsg{ID: id, FromBot: true, Text: text, Data: callbackData(req), Labels: callbackLabels(req), Silent: cur.Silent, Rows: rowSizes(req)}
 		if next.Text == cur.Text && strings.Join(next.Data, "|") == strings.Join(cur.Data, "|") &&
 			strings.Join(next.Labels, "|") == strings.Join(cur.Labels, "|") {
 			f.fail(w, 400, "Bad Request: message is not modified")
@@ -264,6 +267,14 @@ func keyboard(req map[string]any) [][]any {
 	return out
 }
 
+func rowSizes(req map[string]any) []int {
+	var out []int
+	for _, row := range keyboard(req) {
+		out = append(out, len(row))
+	}
+	return out
+}
+
 func callbackData(req map[string]any) []string {
 	var out []string
 	for _, row := range keyboard(req) {
@@ -394,6 +405,8 @@ type harness struct {
 	dir   string
 	mf    string
 	clock time.Time
+	cfg   Config // what New was given, so restart can boot an identical process
+	base  string // the fake Telegram's base URL
 }
 
 func newHarness(t *testing.T) *harness {
@@ -423,13 +436,37 @@ func newHarness(t *testing.T) *harness {
 	}
 	f, base := newFakeAPI(t)
 	b.tc.SetBaseURL(base)
-	h := &harness{t: t, b: b, f: f, dir: dir, mf: mf, clock: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
+	h := &harness{t: t, f: f, dir: dir, mf: mf, cfg: cfg, base: base,
+		clock: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
+	h.adopt(b)
+	return h
+}
+
+// adopt wires a freshly built bot to the fake Telegram and the fake clock.
+func (h *harness) adopt(b *Bot) {
+	h.b = b
+	b.tc.SetBaseURL(h.base)
 	b.now = func() time.Time { return h.clock }
 	b.typingEvery = 5 * time.Millisecond
 	b.announceGap = 0
 	b.floodUnit = time.Millisecond
-	t.Cleanup(func() { b.wait(); b.Close() })
-	return h
+	h.t.Cleanup(func() { b.wait(); b.Close() })
+}
+
+// restart stops the bot and boots a new process on the same database, the same
+// fake Telegram and the same clock: everything held in memory is gone, only
+// what was persisted survives.
+func (h *harness) restart() {
+	h.t.Helper()
+	h.b.wait()
+	if err := h.b.Close(); err != nil {
+		h.t.Fatalf("close: %v", err)
+	}
+	b, err := New(h.cfg)
+	if err != nil {
+		h.t.Fatalf("restart: %v", err)
+	}
+	h.adopt(b)
 }
 
 // advance moves the fake clock.
@@ -590,3 +627,6 @@ func notContains(t *testing.T, text string, bad ...string) {
 func updateOf(m *telegram.Message) telegram.Update { return telegram.Update{Message: m} }
 
 func ctxBG() context.Context { return context.Background() }
+
+// homeTitle is the brand line every main menu starts with.
+var homeTitle = title(glyphBrand, nameApp)

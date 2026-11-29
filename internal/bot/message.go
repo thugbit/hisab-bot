@@ -63,7 +63,7 @@ func (b *Bot) refuse(ctx context.Context, chatID, userID int64) {
 	}
 	b.denied.Store(userID, day)
 	b.log.Info("refused non-member", "user", userID)
-	if _, err := b.tc.SendMessage(ctx, chatID, "⛔️ دسترسی نداری", nil); err != nil {
+	if _, err := b.tc.SendMessage(ctx, chatID, textAccessDenied, nil); err != nil {
 		b.log.Debug("refusal send failed", "err", err.Error())
 	}
 }
@@ -111,7 +111,7 @@ func (b *Bot) onNonText(ctx context.Context, m *store.Member, msg *telegram.Mess
 	b.del(ctx, m.ChatID, msg.MessageID)
 	prefix := ""
 	if _, seen := b.hinted.LoadOrStore(m.ChatID, struct{}{}); !seen {
-		prefix = "<i>فقط متن 🙂</i>"
+		prefix = textTextOnly
 	}
 	b.withState(m, func(st *uiState) { b.reshow(ctx, m, st, prefix) })
 }
@@ -177,13 +177,13 @@ func (b *Bot) onFreeText(ctx context.Context, m *store.Member, st *uiState, msg 
 	}
 }
 
-// cardUnint sends U1 «🤔 متوجه نشدم» with the parser's specific hint.
+// cardUnint sends U1 «متوجه نشدم» with the parser's specific hint.
 func (b *Bot) cardUnint(ctx context.Context, m *store.Member, st *uiState, hint string) {
 	st.Screen, st.Hint = scUnint, unintText(hint)
 	b.showFresh(ctx, m, st)
 }
 
-// cardNote sends a short notice with only «🏠 منوی اصلی», keeping T1.
+// cardNote sends a short notice with only «منوی اصلی», keeping T1.
 func (b *Bot) cardNote(ctx context.Context, m *store.Member, st *uiState, text string) {
 	st.Screen, st.Hint = scNote, text
 	b.showFresh(ctx, m, st)
@@ -224,9 +224,9 @@ func (b *Bot) textSettle(ctx context.Context, m *store.Member, st *uiState, res 
 	nets := b.openNets(m.Key, want)
 	if len(nets) == 0 {
 		if res.SettleAll {
-			b.cardNote(ctx, m, st, "حسابی باز نیست ✅")
+			b.cardNote(ctx, m, st, noticeNoOpen)
 		} else {
-			b.cardNote(ctx, m, st, "حسابی بین شما باز نیست ✅")
+			b.cardNote(ctx, m, st, noticeNoOpenPair)
 		}
 		return
 	}
@@ -270,7 +270,7 @@ func (b *Bot) textClarify(ctx context.Context, m *store.Member, st *uiState, res
 			}
 		}
 		if len(cd.Keys) == 0 {
-			b.cardNote(ctx, m, st, "حسابی باز نیست ✅")
+			b.cardNote(ctx, m, st, noticeNoOpen)
 			return
 		}
 	case parser.CaseAmbiguousMember:
@@ -330,6 +330,6 @@ func (b *Bot) onCardInput(ctx context.Context, m *store.Member, st *uiState, msg
 	b.refreshTable()
 	b.log.Info("card changed", "member", m.Key)
 	st.Err = ""
-	st.Screen, st.Hint = scSet, "✅ شماره کارتت ذخیره شد"
+	st.Screen, st.Hint = scSet, noticeCardSaved
 	b.show(ctx, m, st)
 }
