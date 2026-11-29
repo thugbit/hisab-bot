@@ -12,6 +12,7 @@ import (
 func (b *Bot) scheduleLoop(ctx context.Context, stop <-chan struct{}) {
 	t := time.NewTicker(20 * time.Second)
 	defer t.Stop()
+	b.log.Info("weekly reminder scheduled", "next", b.nextReminder(b.now()).Format("2006-01-02 15:04 MST"))
 	for {
 		select {
 		case <-stop:
@@ -116,6 +117,9 @@ func (b *Bot) sweepReminder(ctx context.Context, loc time.Time) {
 	}
 	b.lastReminderDay = day
 	b.schedMu.Unlock()
+	defer func() {
+		b.log.Info("weekly reminder scheduled", "next", b.nextReminder(loc.Add(time.Hour)).Format("2006-01-02 15:04 MST"))
+	}()
 
 	members := b.snapshot()
 	b.log.Info("sending weekly reminder", "weekday", loc.Weekday().String(),
@@ -131,4 +135,15 @@ func (b *Bot) sweepReminder(ctx context.Context, loc time.Time) {
 func dayKey(t time.Time) int {
 	y, m, d := t.Date()
 	return y*10000 + int(m)*100 + d
+}
+
+// nextReminder is the first configured reminder slot strictly after now, in
+// the bot's timezone. Used only for logging the schedule.
+func (b *Bot) nextReminder(now time.Time) time.Time {
+	loc := now.In(b.cfg.Location)
+	t := time.Date(loc.Year(), loc.Month(), loc.Day(), b.cfg.ReminderHour, b.cfg.ReminderMin, 0, 0, b.cfg.Location)
+	for !t.After(loc) || t.Weekday() != b.cfg.ReminderWeek {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t
 }
