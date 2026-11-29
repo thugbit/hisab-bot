@@ -31,6 +31,19 @@ type Bot struct {
 	rl    *limiter
 	now   func() time.Time
 
+	// Per-chat serialisation (§5 rule 5): updates of one chat run one at a
+	// time in arrival order, different chats run concurrently.
+	qmu    sync.Mutex
+	queues map[int64]*chatQueue
+	wg     sync.WaitGroup
+
+	denied sync.Map // user id -> day key of the last «⛔️ دسترسی نداری»
+	hinted sync.Map // chat id -> struct{}: «فقط متن 🙂» already shown this session
+
+	typingEvery time.Duration // how often the «typing…» indicator is refreshed
+	announceGap time.Duration // pause between Telegram calls while announcing
+	floodUnit   time.Duration // one second of Telegram's retry_after (tests shrink it)
+
 	// schedule bookkeeping, written only by the scheduler goroutine
 	schedMu         sync.Mutex
 	lastSweepDay    int
@@ -96,6 +109,11 @@ func New(cfg Config) (*Bot, error) {
 		lw:  lw,
 		rl:  newLimiter(cfg.RatePerMin, time.Minute),
 		now: time.Now,
+
+		queues:      map[int64]*chatQueue{},
+		typingEvery: 4 * time.Second,
+		announceGap: 80 * time.Millisecond,
+		floodUnit:   time.Second,
 	}
 	if err := b.ReloadMembers(); err != nil {
 		b.Close()
@@ -229,28 +247,48 @@ func (b *Bot) displayName(key string) string {
 	return key
 }
 
-// nameFor renders a key the way it should read in *my* chat: myself as «تو».
+// nameFor renders a key the way it should read in *my* chat — myself as «تو» —
+// already escaped for an HTML message.
 func (b *Bot) nameFor(key, me string) string {
 	if key == me {
 		return "تو"
 	}
-	return b.displayName(key)
+	return esc(b.displayName(key))
 }
 
-// Run long-polls until ctx is cancelled.
+// refreshTable re-reads the member table after a card changed.
+func (b *Bot) refreshTable() {
+	table, err := b.st.Members()
+	if err != nil {
+		b.log.Warn("member table refresh failed", "err", err.Error())
+		return
+	}
+	b.mu.Lock()
+	b.table = table
+	b.mu.Unlock()
+}
+
+// Run long-polls until ctx is cancelled, then waits for the updates already
+// accepted to finish. The poll loop only enqueues work, so one slow handler
+// never holds up another member (or the next poll).
 func (b *Bot) Run(ctx context.Context) error {
 	b.writeHeartbeat()
 
+	// Handlers outlive the signal that stopped the poller: a confirmation in
+	// flight must still reach the database and the chat.
+	work := context.WithoutCancel(ctx)
+
 	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
+	var sched sync.WaitGroup
+	sched.Add(1)
 	go func() {
-		defer wg.Done()
-		b.scheduleLoop(ctx, stop)
+		defer sched.Done()
+		b.scheduleLoop(work, stop)
 	}()
 	defer func() {
 		close(stop)
-		wg.Wait()
+		sched.Wait()
+		b.wait()
 	}()
 
 	offset := 0
@@ -281,24 +319,27 @@ func (b *Bot) Run(ctx context.Context) error {
 			if u.UpdateID >= int64(offset) {
 				offset = int(u.UpdateID) + 1
 			}
-			b.dispatch(ctx, u)
+			b.dispatch(work, u)
 		}
 	}
 }
 
-// dispatch routes one update and never lets a panic escape into the poller.
+// dispatch routes one update onto its chat's queue. Anything that is not a
+// private chat is dropped here, silently: the whitelist is a set of private
+// chats, and a group reply would put balances in front of everyone.
 func (b *Bot) dispatch(ctx context.Context, u telegram.Update) {
-	defer func() {
-		if r := recover(); r != nil {
-			b.log.Error("panic while handling update", "panic", fmt.Sprint(r))
-		}
-	}()
 	if q := u.CallbackQuery; q != nil {
-		b.onCallback(ctx, q)
+		if q.Message == nil || q.Message.Chat == nil || q.Message.Chat.Type != "private" {
+			return
+		}
+		b.enqueue(q.Message.Chat.ID, func() { b.onCallback(ctx, q) })
 		return
 	}
 	if m := u.EffectiveMessage(); m != nil {
-		b.onMessage(ctx, m)
+		if m.Chat == nil || m.From == nil || m.Chat.Type != "private" {
+			return
+		}
+		b.enqueue(m.Chat.ID, func() { b.onMessage(ctx, m) })
 	}
 }
 

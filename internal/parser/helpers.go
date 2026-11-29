@@ -2,13 +2,6 @@ package parser
 
 import "strings"
 
-// Persian hints shared by several failure paths.
-const (
-	missingPersonHint = "متوجه نشدم؛ کیو میگی؟ مثلاً: عرفان به من ۲۰۰ بستنی"
-	missingAmountHint = "مبلغ رو بنویس، مثلاً: عرفان به من ۲۰۰ بستنی"
-	accessHint        = "فقط حساب‌هایی که خودت توشون هستی رو میتونی ثبت کنی"
-)
-
 // memberMentions returns the distinct member indices named in the stream,
 // in order of first appearance. The sender's own name counts as themselves.
 func memberMentions(toks []tok) []int {
@@ -51,7 +44,20 @@ func isSelfMember(m, senderIdx int) bool { return m == senderIdx }
 // a known alias (§8.9). It only considers tokens that could plausibly be a
 // name: plain words that are not fillers, greetings or commands, and that are
 // not glued to a count («۲ تا پیتزا» — «پیتزا» is the reason, not a name).
-func unknownCandidate(toks []tok) (string, bool) {
+// A word sitting right next to a direction cue («سارا به من», «به سارا»)
+// wins over an earlier plain word, which is more likely the reason.
+//
+// With needCue (messages that carry no amount) the sentence must also look
+// like a debt statement; otherwise it is chit-chat and nothing is named.
+func unknownCandidate(toks []tok, raw string, needCue bool) (string, bool) {
+	cue := false
+	for _, t := range toks {
+		switch t.kind {
+		case tkDirToMe, tkVerb, tkSettlePhrase:
+			cue = true
+		}
+	}
+	first := -1
 	for i, t := range toks {
 		if t.kind != tkWord {
 			continue
@@ -66,21 +72,105 @@ func unknownCandidate(toks []tok) (string, bool) {
 				continue
 			}
 		}
-		return t.text, true
+		if nextToCue(toks, i) {
+			return spellingOf(raw, t), true
+		}
+		if first < 0 {
+			first = i
+		}
+	}
+	if first >= 0 && (cue || !needCue) {
+		return spellingOf(raw, toks[first]), true
 	}
 	return "", false
 }
 
+// nextToCue reports whether token i touches a direction cue: a «به من»
+// marker, a preposition before it, or a predicate right after it.
+func nextToCue(toks []tok, i int) bool {
+	if i > 0 {
+		switch toks[i-1].kind {
+		case tkDirToMe, tkPrepTo, tkPrepFrom, tkPrepFor, tkPrepWith:
+			return true
+		}
+	}
+	if i+1 < len(toks) {
+		switch toks[i+1].kind {
+		case tkDirToMe, tkVerb:
+			return true
+		}
+	}
+	return false
+}
+
+// spellingOf returns the word as the user typed it (normalisation would turn
+// Arabic letters into Persian ones), falling back to the token text.
+func spellingOf(raw string, t tok) string {
+	if t.start >= 0 && t.end <= len(raw) && t.start < t.end {
+		if s := strings.TrimSpace(strings.ToValidUTF8(raw[t.start:t.end], "")); s != "" {
+			return capRunes(s, 24)
+		}
+	}
+	return capRunes(t.text, 24)
+}
+
+// unknownInList finds an unknown word joined to a known member by «و»/«،» —
+// «عرفان و سارا …». Such a word is a person we do not know, not a reason, and
+// dropping it would silently record a smaller debt than the sender meant.
+func unknownInList(toks []tok, raw string) (string, bool) {
+	for i := 2; i < len(toks); i++ {
+		t := toks[i]
+		if t.kind != tkWord || toks[i-1].kind != tkConj || toks[i-2].kind != tkMember {
+			continue
+		}
+		if isFiller(t.text) || greetingWords[t.text] || commandWords[t.text] || !looksLikeName(t.text) {
+			continue
+		}
+		return spellingOf(raw, t), true
+	}
+	return "", false
+}
+
+// looksLikeName filters out words that cannot be a person: single letters.
+func looksLikeName(w string) bool { return len([]rune(w)) >= 2 }
+
 // hasSplitTrigger reports whether the sentence carries an expense, split or
 // exclusion marker (§8.3), which is what separates an expense from §8.8
 // clarification case 1.
-func hasSplitTrigger(toks []tok) bool {
+func hasSplitTrigger(toks []tok, senderIdx int) bool {
 	for _, t := range toks {
 		if t.kind == tkSplit || t.kind == tkExclude {
 			return true
 		}
 	}
+	return selfInclusion(toks, senderIdx)
+}
+
+// selfInclusion reports an explicit participant list that names the sender
+// next to another member: «من و ممد», «ممد و من», «با من و ممد» (§8.3).
+func selfInclusion(toks []tok, senderIdx int) bool {
+	for i, t := range toks {
+		if !isSelfTok(t, senderIdx) {
+			continue
+		}
+		if i > 0 && toks[i-1].kind == tkPrepWith {
+			return true
+		}
+		if i+2 < len(toks) && toks[i+1].kind == tkConj && toks[i+2].kind == tkMember &&
+			toks[i+2].member != senderIdx {
+			return true
+		}
+		if i >= 2 && toks[i-1].kind == tkConj && toks[i-2].kind == tkMember &&
+			toks[i-2].member != senderIdx {
+			return true
+		}
+	}
 	return false
+}
+
+// hasHalfWord reports E6's «نصف» / «نصفش».
+func hasHalfWord(toks []tok) bool {
+	return hasWord(toks, "نصف") || hasWord(toks, "نصفش")
 }
 
 // allMembersWords force the whole group as participants (E2).
@@ -128,6 +218,9 @@ func participants(toks []tok, mentions []int, senderIdx int, members *Members) [
 		case 1:
 			return union(uniq, []int{senderIdx})
 		case 2:
+			if hasSelf(toks, senderIdx) {
+				return nil // «دو نفری» but three people named: contradiction (E4)
+			}
 			return uniq
 		default:
 			return nil
@@ -291,13 +384,13 @@ func validate(res Result, senderIdx int, members *Members) Result {
 	me := members.Get(senderIdx).Key
 	for _, l := range res.Lines {
 		if l.Debtor == l.Creditor {
-			return unintelligible(ReasonSelfDebt, "حساب با خودت نمیشه ثبت کرد")
+			return unintelligible(ReasonSelfDebt, hintSelfDebt)
 		}
 		if l.Debtor != me && l.Creditor != me {
-			return unintelligible(ReasonAccess, accessHint)
+			return unintelligible(ReasonAccess, hintAccess)
 		}
 		if l.Amount <= 0 {
-			return unintelligible(ReasonInvalidAmount, "مبلغ نامعتبره")
+			return unintelligible(ReasonInvalidAmount, hintInvalidAmount)
 		}
 	}
 	return res
@@ -331,13 +424,16 @@ func displayName(members *Members, key string, senderIdx int) string {
 }
 
 // participantNames renders participants for the confirmation card, with the
-// sender shown as «تو».
+// sender shown first as «تو» (§8.10: «سه‌نفره (تو، ممد، عرفان)»).
 func participantNames(p []int, senderIdx int, members *Members) []string {
 	out := make([]string, 0, len(p))
 	for _, i := range p {
 		if i == senderIdx {
 			out = append(out, "تو")
-		} else {
+		}
+	}
+	for _, i := range p {
+		if i != senderIdx {
 			out = append(out, members.Get(i).DisplayName)
 		}
 	}
@@ -352,4 +448,12 @@ func hasWord(toks []tok, w string) bool {
 		}
 	}
 	return false
+}
+
+// capRunes truncates s to at most n runes.
+func capRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
 }

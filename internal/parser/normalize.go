@@ -111,17 +111,16 @@ func splitAttached(w string) ([]string, bool) {
 
 // attachedForms maps chat-attached spellings to their expanded word sequence.
 var attachedForms = map[string][]string{
-	"بمن":    {"به", "من"},
-	"بهم":    {"به", "من"},
-	"بامن":   {"با", "من"},
-	"ازم":    {"از", "من"},
-	"برام":   {"برای", "من"},
-	"واسم":   {"برای", "من"},
-	"باهام":  {"با", "من"},
-	"باهم":   {"با", "هم"},
-	"حسابم":  {},
-	"بدهیمو": {"بدهی", "امو"},
-	"طلبمو":  {"طلب", "امو"},
+	"بمن":   {"به", "من"},
+	"بهم":   {"به", "من"},
+	"بامن":  {"با", "من"},
+	"ازم":   {"از", "من"},
+	"برام":  {"برای", "من"},
+	"واسم":  {"برای", "من"},
+	"باهام": {"با", "من"},
+	"باهم":  {"با", "هم"},
+	"حسابم": {},
+	"منو":   {"من", "رو"},
 }
 
 // isLetterRune reports whether r is a Latin, Persian or Arabic letter.
@@ -143,5 +142,5 @@ func decimalRune(r rune) bool {
 
 // groupRune reports whether r is a thousands separator inside a number.
 func groupRune(r rune) bool {
-	return r == ',' || r == '٬'
+	return r == ',' || r == '٬' || r == '،'
 }

@@ -124,7 +124,12 @@ func (c *Client) GetUpdates(ctx context.Context, offset int, timeoutSec int) ([]
 	return updates, nil
 }
 
-// SendMessage sends a text message with an optional inline keyboard.
+// ParseMode is the formatting every outgoing text uses. The bot builds its
+// screens as HTML (<b>, <i>, <code>) and escapes user-supplied text with
+// html.EscapeString before it goes in.
+const ParseMode = "HTML"
+
+// SendMessage sends an HTML text message with an optional inline keyboard.
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, kb [][]InlineKeyboardButton) (*Message, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -132,6 +137,7 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, kb 
 	payload := map[string]any{
 		"chat_id":                  chatID,
 		"text":                     text,
+		"parse_mode":               ParseMode,
 		"disable_web_page_preview": true,
 	}
 	if len(kb) > 0 {
@@ -144,7 +150,7 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, kb 
 	return &m, nil
 }
 
-// EditMessageText replaces the text and keyboard of an existing message.
+// EditMessageText replaces the (HTML) text and keyboard of an existing message.
 func (c *Client) EditMessageText(ctx context.Context, chatID, messageID int64, text string, kb [][]InlineKeyboardButton) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -153,6 +159,7 @@ func (c *Client) EditMessageText(ctx context.Context, chatID, messageID int64, t
 		"chat_id":                  chatID,
 		"message_id":               messageID,
 		"text":                     text,
+		"parse_mode":               ParseMode,
 		"disable_web_page_preview": true,
 	}
 	if len(kb) > 0 {
@@ -169,6 +176,26 @@ func (c *Client) DeleteMessage(ctx context.Context, chatID, messageID int64) err
 
 	payload := map[string]any{"chat_id": chatID, "message_id": messageID}
 	return c.do(ctx, "deleteMessage", payload, nil)
+}
+
+// MaxDeleteBatch is Telegram's cap on ids per deleteMessages call.
+const MaxDeleteBatch = 100
+
+// DeleteMessages removes up to MaxDeleteBatch messages in one call. Telegram
+// answers true even when some ids do not exist or are too old, so a nil error
+// only means the request was accepted, not that every message is gone.
+func (c *Client) DeleteMessages(ctx context.Context, chatID int64, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if len(ids) > MaxDeleteBatch {
+		return fmt.Errorf("deleteMessages: %d ids exceeds the limit of %d", len(ids), MaxDeleteBatch)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	payload := map[string]any{"chat_id": chatID, "message_ids": ids}
+	return c.do(ctx, "deleteMessages", payload, nil)
 }
 
 // SendChatAction shows a transient status («typing…») in the chat. It is

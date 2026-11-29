@@ -12,7 +12,6 @@ type limiter struct {
 	max    int
 	window time.Duration
 	hits   map[int64][]time.Time
-	lastOK map[int64]time.Time
 }
 
 func newLimiter(max int, window time.Duration) *limiter {
@@ -20,12 +19,12 @@ func newLimiter(max int, window time.Duration) *limiter {
 		max:    max,
 		window: window,
 		hits:   make(map[int64][]time.Time),
-		lastOK: make(map[int64]time.Time),
 	}
 }
 
 // allow reports whether another message from key is inside the quota. When
-// it returns false the caller must drop the message, not queue it.
+// it returns false the caller must drop the message silently (§16: excess
+// messages are deleted, never answered).
 func (l *limiter) allow(key int64, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -42,18 +41,6 @@ func (l *limiter) allow(key int64, now time.Time) bool {
 		return false
 	}
 	l.hits[key] = append(kept, now)
-	return true
-}
-
-// shouldWarn throttles the «کند شدی» notice to at most once per window so a
-// burst cannot turn into a flood of warnings.
-func (l *limiter) shouldWarn(key int64, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if t, ok := l.lastOK[key]; ok && now.Sub(t) < l.window {
-		return false
-	}
-	l.lastOK[key] = now
 	return true
 }
 

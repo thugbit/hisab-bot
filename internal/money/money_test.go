@@ -149,3 +149,58 @@ func TestParseTyped(t *testing.T) {
 		t.Errorf("ParseTyped(abc) err = %v, want ErrSyntax", err)
 	}
 }
+
+func TestNormalizeCard(t *testing.T) {
+	cases := map[string]string{
+		"6037 9912 3456 7893":   "6037991234567893",
+		"6037-9912-3456-7893":   "6037991234567893",
+		"۶۰۳۷۹۹۱۲۳۴۵۶۷۸۹۳":      "6037991234567893",
+		"٦٠٣٧ ٩٩١٢ ٣٤٥٦ ٧٨٩٣":   "6037991234567893",
+		"  6037‌9912 34567893 ": "6037991234567893",
+		"6037x":                 "6037x",
+	}
+	for in, want := range cases {
+		if got := NormalizeCard(in); got != want {
+			t.Errorf("NormalizeCard(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestValidateCard(t *testing.T) {
+	const good = "6037991234567893"
+	ok := []string{good, "6037 9912 3456 7893", "۶۰۳۷-۹۹۱۲-۳۴۵۶-۷۸۹۳", "4111111111111111"}
+	for _, in := range ok {
+		if _, err := ValidateCard(in); err != nil {
+			t.Errorf("ValidateCard(%q) = %v, want ok", in, err)
+		}
+	}
+	if got, _ := ValidateCard("6037 9912 3456 7893"); got != good {
+		t.Errorf("normalised = %q, want %q", got, good)
+	}
+
+	bad := map[string]error{
+		"":                    ErrCardLength,
+		"6037":                ErrCardLength,
+		"60379912345678931":   ErrCardLength,
+		"6037991234567894":    ErrCardLuhn,
+		"6037 9912 3456 789x": ErrCardChars,
+		"کارت من":             ErrCardChars,
+	}
+	for in, want := range bad {
+		if _, err := ValidateCard(in); err != want {
+			t.Errorf("ValidateCard(%q) = %v, want %v", in, err, want)
+		}
+	}
+}
+
+func TestFormatCard(t *testing.T) {
+	if got := FormatCard("6037991234567893"); got != "6037 9912 3456 7893" {
+		t.Errorf("FormatCard = %q", got)
+	}
+	if got := FormatCard("abc"); got != "abc" {
+		t.Errorf("FormatCard(non-digit) = %q", got)
+	}
+	if got := FormatCard(""); got != "" {
+		t.Errorf("FormatCard(empty) = %q", got)
+	}
+}

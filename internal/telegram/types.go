@@ -1,5 +1,7 @@
 package telegram
 
+import "errors"
+
 // Update is a single incoming Telegram update.
 type Update struct {
 	UpdateID int64    `json:"update_id"`
@@ -72,6 +74,19 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	return "telegram api error " + itoa(e.Code) + ": " + e.Description
+}
+
+// RetryAfter reports how long Telegram asked the caller to wait when err is a
+// 429 flood-control response. ok is false for every other error.
+func RetryAfter(err error) (wait int, ok bool) {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Code == 429 {
+		if apiErr.RetryAfter < 1 {
+			return 1, true
+		}
+		return apiErr.RetryAfter, true
+	}
+	return 0, false
 }
 
 func itoa(n int) string {

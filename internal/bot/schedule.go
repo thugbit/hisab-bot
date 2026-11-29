@@ -5,17 +5,15 @@ import (
 	"time"
 )
 
-// scheduleLoop drives the two timers the spec fixes: the daily 04:00 Tehran
-// retention sweep and the weekly Friday 18:00 Tehran reminder. It runs next
-// to the poller and touches only immutable config, so a slow Telegram call
-// cannot delay either.
+// scheduleLoop drives the timers the spec fixes: the daily 04:00 Tehran
+// retention sweep, the weekly Friday 18:00 Tehran reminder, the draft expiry
+// and the undo-button expiry. It runs next to the poller and only enqueues
+// chat work, so a slow Telegram call cannot delay it.
 func (b *Bot) scheduleLoop(ctx context.Context, stop <-chan struct{}) {
 	t := time.NewTicker(20 * time.Second)
 	defer t.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			return
 		case <-stop:
 			return
 		case now := <-t.C:
@@ -31,6 +29,7 @@ func (b *Bot) tick(ctx context.Context, now time.Time) {
 	b.sweepDrafts(now)
 	b.sweepRetention(loc)
 	b.sweepReminder(ctx, loc)
+	b.sweepUndo(ctx, now)
 }
 
 // sweepDrafts keeps the pending-card table honest between user actions so an
@@ -43,6 +42,29 @@ func (b *Bot) sweepDrafts(now time.Time) {
 	}
 	if n > 0 {
 		b.log.Info("expired drafts", "count", n)
+	}
+}
+
+// sweepUndo takes the «↩️ لغو آخرین ثبت» button off a main menu once its ten
+// minutes are up, so the menu goes back to exactly two buttons by itself.
+func (b *Bot) sweepUndo(ctx context.Context, now time.Time) {
+	for _, mem := range b.snapshot() {
+		key := mem.Key
+		b.enqueue(mem.ChatID, func() {
+			m, err := b.st.MemberByKey(key)
+			if err != nil || m == nil {
+				return
+			}
+			st := b.uiLoad(m.ChatID)
+			if st.Undo == nil || now.Unix() < st.Undo.Until {
+				return
+			}
+			st.Undo = nil
+			if st.Screen == scHome {
+				b.show(ctx, m, &st)
+			}
+			b.uiSave(m.ChatID, m.Key, st)
+		})
 	}
 }
 
@@ -95,23 +117,18 @@ func (b *Bot) sweepReminder(ctx context.Context, loc time.Time) {
 	b.lastReminderDay = day
 	b.schedMu.Unlock()
 
+	members := b.snapshot()
 	b.log.Info("sending weekly reminder", "weekday", loc.Weekday().String(),
-		"hour", b.cfg.ReminderHour, "members", len(b.snapshot()))
-	for _, m := range b.snapshot() {
-		b.push(ctx, m.ChatID, m.Key, b.reminderText(), homeKeyboard())
+		"hour", b.cfg.ReminderHour, "members", len(members))
+	for _, mem := range members {
+		key := mem.Key
+		b.enqueue(mem.ChatID, func() { b.deliverReminder(ctx, key) })
 	}
 }
 
-func (b *Bot) reminderText() string {
-	return "📢 یادآوری هفتگی حساب‌ها\n\n" +
-		"حساب‌های باز رو صفر کنید تا کسی یادش نره. " + faWeekday(b.cfg.ReminderWeek) +
-		"‌ها ساعت " + twoDigits(b.cfg.ReminderHour) + ":" + twoDigits(b.cfg.ReminderMin) +
-		" یادآوری می‌کنم."
-}
-
-func twoDigits(n int) string {
-	if n < 10 {
-		return "0" + string(rune('0'+n))
-	}
-	return string(rune('0'+n/10)) + string(rune('0'+n%10))
+// dayKey is a stable calendar-day id in t's own location, so two ticks that
+// belong to the same Tehran date produce the same key.
+func dayKey(t time.Time) int {
+	y, m, d := t.Date()
+	return y*10000 + int(m)*100 + d
 }

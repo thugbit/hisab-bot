@@ -12,7 +12,7 @@ var (
 	// prepWords are prepositions that take a member object.
 	prepTo   = map[string]bool{"به": true}
 	prepFrom = map[string]bool{"از": true}
-	prepFor  = map[string]bool{"برای": true, "واسه": true, "بابت": true}
+	prepFor  = map[string]bool{"برای": true, "واسه": true, "بابت": true, "جای": true}
 	prepWith = map[string]bool{"با": true}
 
 	// conjWords join segments or participants.
@@ -42,11 +42,13 @@ var (
 	// verbClaim: «از X طلب دارم» → X owes me.
 	verbClaim = map[string]bool{
 		"طلب دارم": true, "طلبم": true, "طلب داره": true, "طلب دارید": true,
+		"طلب دارد": true, "طلب داری": true,
 	}
 	// verbOwe: X is the debtor.
 	verbOwe = map[string]bool{
 		"بدهکاره": true, "بدهکارن": true, "بدهکار": true, "بده": true,
 		"بدهکارم": true, "بدهکاری": true, "بدهکاریم": true,
+		"بدم": true, "بدهیم": true,
 	}
 	// verbExpense: expense verbs (§8.3).
 	verbExpense = map[string]bool{
@@ -73,7 +75,7 @@ var (
 	fillerWords = map[string]bool{
 		"برای": true, "بابت": true, "واسه": true, "پول": true, "رو": true,
 		"را": true, "هزینه": true, "که": true, "دیگه": true, "لطفا": true,
-		"حساب کن": true, "ثبت کن": true, "بنویس": true,
+		"حساب کن": true, "ثبت کن": true, "بنویس": true, "مال": true, "باید": true,
 		"میشه": true, "شد": true, "کرد": true, "کردم": true,
 	}
 

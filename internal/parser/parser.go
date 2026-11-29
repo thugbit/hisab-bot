@@ -56,6 +56,7 @@ const (
 	ReasonUnsupported     ReasonCode = "unsupported_command"
 	ReasonGreeting        ReasonCode = "greeting"
 	ReasonAmbiguous       ReasonCode = "ambiguous"
+	ReasonTotalMismatch   ReasonCode = "total_mismatch"
 )
 
 // ClarificationCase identifies which §8.8 card to show.
@@ -80,6 +81,20 @@ type Line struct {
 	Reason   string
 }
 
+// ClarDirection is the debt direction the sentence already stated, so a
+// clarification that is about something else (the unit of «۲ تومن») does not
+// have to ask who owes whom again.
+type ClarDirection int
+
+const (
+	// ClarDirUnknown: the sentence did not say; the bot must ask.
+	ClarDirUnknown ClarDirection = iota
+	// ClarDirTheyOweMe: the named member owes the sender («ممد به من»).
+	ClarDirTheyOweMe
+	// ClarDirIOweThem: the sender owes the named member («من به ممد»).
+	ClarDirIOweThem
+)
+
 // Clarification carries everything the bot needs to render an §8.8 card.
 type Clarification struct {
 	Case    ClarificationCase
@@ -100,6 +115,9 @@ type Clarification struct {
 	// the caller could only guess — and guessing wrong records a debt in the
 	// wrong direction.
 	IOwe bool
+	// Direction is filled for CaseSmallToman when the sentence also stated
+	// who owes whom and names exactly one other member.
+	Direction ClarDirection
 }
 
 // Keys converts the referenced member indices into stable member keys.
@@ -190,9 +208,6 @@ const (
 	maxReasonLen = 40
 )
 
-// baseHint is the §8.9 fallback line.
-const baseHint = "🤔 متوجه نشدم. دوباره بنویس، مثلاً: «عرفان به من ۲۰۰ بستنی»"
-
 // Parse interprets one text message from senderKey.
 //
 // It never panics on hostile input: every path either returns a typed Result
@@ -200,35 +215,38 @@ const baseHint = "🤔 متوجه نشدم. دوباره بنویس، مثلاً
 func Parse(text string, senderKey string, members *Members, opt Options) (res Result) {
 	defer func() {
 		if r := recover(); r != nil {
-			res = unintelligible(ReasonAmbiguous, baseHint)
+			res = unintelligible(ReasonAmbiguous, hintAmbiguous)
 		}
 	}()
+	return parseText(text, senderKey, members, opt)
+}
 
+// parseText is Parse without the panic safety net, so the fuzz test can see a
+// panic instead of having it converted into an unintelligible result.
+func parseText(text string, senderKey string, members *Members, opt Options) Result {
 	opt = opt.withDefaults()
 	if members == nil || members.Len() == 0 {
-		return unintelligible(ReasonAmbiguous, baseHint)
+		return unintelligible(ReasonAmbiguous, hintAmbiguous)
 	}
 	senderIdx := members.Index(senderKey)
 	if senderIdx < 0 {
-		return unintelligible(ReasonAccess, "⛔️ دسترسی نداری")
+		return unintelligible(ReasonAccess, hintNoAccess)
 	}
 
 	raw := strings.TrimSpace(text)
 	if raw == "" {
-		return unintelligible(ReasonAmbiguous, baseHint)
+		return unintelligible(ReasonAmbiguous, hintAmbiguous)
 	}
 	if len([]rune(raw)) > maxChars {
-		return unintelligible(ReasonTooLong,
-			"پیام خیلی طولانیه؛ کوتاه‌تر بنویس (هر حساب یک جمله)")
+		return unintelligible(ReasonTooLong, hintTooLong)
 	}
 
 	toks := tokenize(raw)
 	if len(toks) > maxTokens {
-		return unintelligible(ReasonTooLong,
-			"پیام خیلی طولانیه؛ کوتاه‌تر بنویس (هر حساب یک جمله)")
+		return unintelligible(ReasonTooLong, hintTooLong)
 	}
 	if len(toks) == 0 {
-		return unintelligible(ReasonAmbiguous, baseHint)
+		return unintelligible(ReasonAmbiguous, hintAmbiguous)
 	}
 
 	toks = expandAttached(toks, members)
@@ -253,16 +271,16 @@ func Parse(text string, senderKey string, members *Members, opt Options) (res Re
 
 	// ---- gates (§8.9) ----
 	if q, _ := questionReport(raw, toks); q {
-		return unintelligible(ReasonQuestion, "برای دیدن حساب‌ها از منو استفاده کن")
+		return unintelligible(ReasonQuestion, hintQuestion)
 	}
 	if hasNegation(toks) {
-		return unintelligible(ReasonNegation, "متوجه نشدم؛ منظورت رو واضح‌تر بنویس")
+		return unintelligible(ReasonNegation, hintNegation)
 	}
 	if hasCommand(toks) {
-		return unintelligible(ReasonUnsupported, "این دستور رو پشتیبانی نمیکنم")
+		return unintelligible(ReasonUnsupported, hintUnsupported)
 	}
 	if isGreeting(toks, amounts) {
-		return unintelligible(ReasonGreeting, baseHint)
+		return unintelligible(ReasonGreeting, hintGreeting)
 	}
 
 	// ---- SETTLE intent (§8.7) ----
@@ -276,6 +294,15 @@ func Parse(text string, senderKey string, members *Members, opt Options) (res Re
 	// Mentions are collected here so the small-toman clarification keeps the
 	// member it was written about («ممد ۲ تومن» must not lose «ممد»).
 	if err := validateAmounts(amounts, opt, mentionedMembers(toks, senderIdx), raw, toks); err != nil {
+		if err.Status == Clarify && err.Clarify != nil && err.Clarify.Case == CaseSmallToman &&
+			len(err.Clarify.MemberIdx) == 1 {
+			switch memberDir(toks, toks, err.Clarify.MemberIdx[0], senderIdx) {
+			case dirTheyOwe:
+				err.Clarify.Direction = ClarDirTheyOweMe
+			case dirIOwe:
+				err.Clarify.Direction = ClarDirIOweThem
+			}
+		}
 		return *err
 	}
 

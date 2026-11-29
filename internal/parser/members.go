@@ -64,30 +64,28 @@ func (m *Members) Resolve(word string) int {
 	if limit == 0 {
 		return -1
 	}
-	best, bestDist := -1, limit+1
+	// Closest distance per member. A typo that is equally close to two
+	// different people is ambiguous and resolves to nobody (§8.1: never
+	// guess); it must also not be closer to someone else's alias.
+	wr := []rune(w)
+	best, bestDist, tie := -1, limit+1, false
 	for alias, idx := range m.aliasIndex {
 		if stopList[alias] {
 			continue
 		}
-		d := damerauLevenshtein([]rune(w), []rune(alias))
-		if d <= limit && (d < bestDist || (d == bestDist && best != -1 && idx < best)) {
-			// Never accept a fuzzy match that is closer to another lexicon
-			// entry (another alias) than to this one.
-			best, bestDist = idx, d
-		}
-	}
-	if best == -1 {
-		return -1
-	}
-	// Guard: reject when a different alias is strictly closer.
-	wr := []rune(w)
-	for alias, idx := range m.aliasIndex {
-		if idx == best {
+		d := damerauLevenshtein(wr, []rune(alias))
+		if d > limit {
 			continue
 		}
-		if damerauLevenshtein(wr, []rune(alias)) < bestDist {
-			return -1
+		switch {
+		case d < bestDist:
+			best, bestDist, tie = idx, d, false
+		case d == bestDist && idx != best:
+			tie = true
 		}
+	}
+	if best == -1 || tie {
+		return -1
 	}
 	return best
 }

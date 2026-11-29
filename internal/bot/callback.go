@@ -2,519 +2,492 @@ package bot
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
-	"github.com/thugbit/hisab-bot/internal/money"
 	"github.com/thugbit/hisab-bot/internal/parser"
 	"github.com/thugbit/hisab-bot/internal/store"
 	"github.com/thugbit/hisab-bot/internal/telegram"
 )
 
-// onCallback re-validates every press from scratch (§4.2).
-//
-// Three things are never taken from the callback data: who pressed (that is
-// MemberByChatID(q.From.ID)), which chat it belongs to (that is
-// q.Message.Chat.ID), and whether the action is still live (that is the
-// store row). The callback string is only a key into the store.
-func (b *Bot) onCallback(ctx context.Context, q *telegram.CallbackQuery) {
-	if q == nil || q.From == nil {
+// ---- showing screens ----
+
+// show puts the screen the state describes on the chat's message, editing in
+// place. A state that no longer describes a screen (a spent draft, a flow that
+// vanished) falls back to the main menu instead of showing nothing.
+func (b *Bot) show(ctx context.Context, m *store.Member, st *uiState) {
+	b.render(ctx, m, st, "", false)
+}
+
+// showFresh is show with delete-and-send: the text lifecycle's cards land
+// below the user's own message.
+func (b *Bot) showFresh(ctx context.Context, m *store.Member, st *uiState) {
+	b.render(ctx, m, st, "", true)
+}
+
+// reshow puts the current screen back, optionally under a one-line notice.
+func (b *Bot) reshow(ctx context.Context, m *store.Member, st *uiState, prefix string) {
+	b.render(ctx, m, st, prefix, false)
+}
+
+func (b *Bot) render(ctx context.Context, m *store.Member, st *uiState, prefix string, fresh bool) {
+	v, ok := b.build(m, st)
+	if !ok {
+		b.spend(m, st)
+		b.dropUsers(ctx, m.ChatID, st, 0)
+		st.Screen, st.Arg, st.Flow, st.Err, st.Hint = scHome, "", nil, "", ""
+		v, _ = b.build(m, st)
+	}
+	if prefix != "" {
+		v.text = prefix + "\n\n" + v.text
+	}
+	if fresh {
+		b.replace(ctx, m.ChatID, st, v)
+	} else {
+		b.put(ctx, m.ChatID, st, v)
+	}
+	if st.Screen == scHome {
+		st.Banners = nil // shown once, then gone
+	}
+}
+
+// toHome ends whatever was going on and shows the main menu: the pending draft
+// is spent, the user's own messages deleted, the flow forgotten.
+func (b *Bot) toHome(ctx context.Context, m *store.Member, st *uiState, fresh bool) {
+	b.spend(m, st)
+	b.dropUsers(ctx, m.ChatID, st, 0)
+	st.Screen, st.Arg, st.Flow, st.Err, st.Hint = scHome, "", nil, "", ""
+	b.render(ctx, m, st, "", fresh)
+}
+
+// ---- callbacks ----
+
+// cbCtx makes sure every press is acknowledged exactly once.
+type cbCtx struct {
+	b    *Bot
+	ctx  context.Context
+	q    *telegram.CallbackQuery
+	done bool
+}
+
+func (c *cbCtx) say(text string) {
+	if c.done {
 		return
 	}
-	presser, err := b.st.MemberByChatID(q.From.ID)
+	c.done = true
+	c.b.answer(c.ctx, c.q, text)
+}
+
+// onCallback re-validates every press from scratch (§3). Who pressed comes
+// from Telegram's user id, the chat from the message the button sits on, and
+// whether the action is still live from the stored state; the callback string
+// is only a key into those.
+func (b *Bot) onCallback(ctx context.Context, q *telegram.CallbackQuery) {
+	cb := &cbCtx{b: b, ctx: ctx, q: q}
+	defer cb.say("")
+
+	if q.From == nil || q.Message == nil || q.Message.Chat == nil {
+		return
+	}
+	m, err := b.st.MemberByChatID(q.From.ID)
 	if err != nil {
 		b.log.Error("callback identity lookup failed", "err", err.Error())
-		b.answer(ctx, q, "خطای داخلی")
+		cb.say("خطای داخلی")
 		return
 	}
-	if presser == nil {
+	if m == nil {
 		b.log.Info("refused callback from non-member", "user", q.From.ID)
-		b.answer(ctx, q, "⛔️ دسترسی نداری")
 		return
 	}
-	if q.Message == nil || q.Message.Chat == nil || q.Message.Chat.ID != presser.ChatID {
-		b.log.Warn("callback outside the presser's own chat", "user", q.From.ID)
-		b.answer(ctx, q, "⛔️ این دکمه برای این چت نیست")
+	if q.Message.Chat.ID != m.ChatID {
+		b.log.Warn("callback outside the presser's own chat", "member", m.Key)
 		return
 	}
-	chatID := presser.ChatID
+	b.withState(m, func(st *uiState) { b.handleCallback(ctx, m, st, q, cb) })
+}
 
-	cmd, arg, opt, ok := splitCallback(q.Data)
-	if !ok {
-		b.log.Warn("malformed callback", "member", presser.Key)
-		b.answer(ctx, q, "⛔️ نامعتبر")
+func (b *Bot) handleCallback(ctx context.Context, m *store.Member, st *uiState, q *telegram.CallbackQuery, cb *cbCtx) {
+	// Rule 3: a button on any message but the current one is stale. It never
+	// acts: the old message goes away and the current screen is shown again.
+	if q.Message.MessageID != st.Msg {
+		cb.say("این منو قدیمیه")
+		b.del(ctx, m.ChatID, q.Message.MessageID)
+		b.reshow(ctx, m, st, "")
 		return
+	}
+
+	// A row from before screens had ids (or lost state): whatever this message
+	// shows, its buttons are not trusted. The main menu takes its place.
+	if st.Screen == "" {
+		cb.say("این منو قدیمیه")
+		b.toHome(ctx, m, st, false)
+		return
+	}
+
+	cmd, args, ok := splitCallback(q.Data)
+	if !ok {
+		b.log.Warn("malformed callback", "member", m.Key)
+		cb.say("⛔️ نامعتبر")
+		return
+	}
+	b.touch(st)
+	if cmd != "undo" {
+		st.Undo = nil // the next action of any kind closes the undo window
 	}
 
 	switch cmd {
 	case "nav":
-		b.answer(ctx, q, "")
-		b.onNav(ctx, presser, chatID, arg)
-	case "conf":
-		b.onConfirm(ctx, presser, chatID, arg, q)
-	case "cncl":
-		b.onCancel(ctx, presser, chatID, arg, q)
+		b.onNav(ctx, m, st, args, cb)
+	case "ok":
+		b.onOK(ctx, m, st, args[0], cb)
+	case "no":
+		b.onNo(ctx, m, st, args[0], cb)
 	case "op":
-		b.onOption(ctx, presser, chatID, arg, opt, q)
-	case "set":
-		b.answer(ctx, q, "")
-		b.onSettleAsk(ctx, presser, chatID, arg)
-	case "setdo":
-		b.answer(ctx, q, "")
-		b.onSettleDo(ctx, presser, chatID, arg)
-	default:
-		b.answer(ctx, q, "⛔️ نامعتبر")
+		idx, _ := strconv.Atoi(args[1])
+		b.onOption(ctx, m, st, args[0], idx, cb)
+	case "fl":
+		b.onFlow(ctx, m, st, args, cb)
+	case "undo":
+		b.onUndo(ctx, m, st, args[0], cb)
 	}
 }
 
-var callbackCmds = map[string]bool{
-	"nav": true, "conf": true, "cncl": true, "op": true, "set": true, "setdo": true,
+// callbackArity is the allowed number of arguments per command.
+var callbackArity = map[string][2]int{
+	"nav":  {1, 2},
+	"ok":   {1, 1},
+	"no":   {1, 1},
+	"op":   {2, 2},
+	"fl":   {1, 2},
+	"undo": {1, 1},
 }
 
-// splitCallback parses "cmd:arg[:opt]". Anything outside the known command
-// set, or with the wrong arity, is rejected rather than guessed at.
-func splitCallback(data string) (cmd, arg string, opt int, ok bool) {
+// splitCallback parses "cmd:arg[:arg]". Anything outside the known command
+// set, with the wrong arity, empty parts or too long is rejected, never
+// guessed at.
+func splitCallback(data string) (cmd string, args []string, ok bool) {
 	if data == "" || len(data) > 64 {
-		return "", "", 0, false
+		return "", nil, false
 	}
 	parts := strings.Split(data, ":")
-	cmd = parts[0]
-	if !callbackCmds[cmd] {
-		return "", "", 0, false
+	cmd, args = parts[0], parts[1:]
+	arity, known := callbackArity[cmd]
+	if !known || len(args) < arity[0] || len(args) > arity[1] {
+		return "", nil, false
 	}
-	want := 2
-	if cmd == "op" {
-		want = 3
-	}
-	if len(parts) != want || parts[1] == "" {
-		return "", "", 0, false
-	}
-	arg = parts[1]
-	if cmd == "op" {
-		n, err := strconv.Atoi(parts[2])
-		if err != nil || n < 0 || n > 15 {
-			return "", "", 0, false
+	for _, a := range args {
+		if a == "" {
+			return "", nil, false
 		}
-		opt = n
 	}
-	return cmd, arg, opt, true
-}
-
-// takeDraft loads a draft, re-checks owner, chat, expiry and single-use, and
-// marks it consumed. Every failure answers the callback and returns false, so
-// a caller can never act on a draft it was not entitled to.
-func (b *Bot) takeDraft(ctx context.Context, presser *store.Member, chatID int64, id string, q *telegram.CallbackQuery) (*store.Draft, bool) {
-	raw, err := b.st.GetDraft(id)
-	if err != nil {
-		b.log.Error("draft read failed", "err", err.Error())
-		b.answer(ctx, q, "خطای داخلی")
-		return nil, false
+	if cmd == "op" {
+		n, err := strconv.Atoi(args[1])
+		if err != nil || n < 0 || n > 15 {
+			return "", nil, false
+		}
 	}
-	if raw == nil {
-		b.answer(ctx, q, "این کارت دیگه معتبر نیست")
-		return nil, false
-	}
-	if raw.Owner != presser.Key || raw.ChatID != chatID {
-		b.log.Warn("draft ownership check failed", "presser", presser.Key, "owner", raw.Owner)
-		b.answer(ctx, q, "⛔️ فقط خودِ ثبت‌کننده می‌تونه این کار رو بکنه")
-		return nil, false
-	}
-	if raw.ConsumedAt != nil {
-		b.answer(ctx, q, "قبلاً استفاده شده")
-		return nil, false
-	}
-	if !b.now().Before(raw.ExpiresAt) {
-		_, _ = b.st.ConsumeDraft(id, presser.Key)
-		b.answer(ctx, q, "این کارت منقضی شده")
-		return nil, false
-	}
-	d, err := b.st.ConsumeDraft(id, presser.Key)
-	if err != nil {
-		b.log.Error("draft consume failed", "err", err.Error())
-		b.answer(ctx, q, "خطای داخلی")
-		return nil, false
-	}
-	if d == nil {
-		b.answer(ctx, q, "قبلاً استفاده شده")
-		return nil, false
-	}
-	return d, true
+	return cmd, args, true
 }
 
 // ---- navigation ----
 
-func (b *Bot) onNav(ctx context.Context, presser *store.Member, chatID int64, screen string) {
-	st := b.uiLoad(chatID)
-	st.Pending, st.Flow, st.Payload = "", "", ""
+func (b *Bot) onNav(ctx context.Context, m *store.Member, st *uiState, args []string, cb *cbCtx) {
+	screen, arg := args[0], ""
+	if len(args) > 1 {
+		arg = args[1]
+	}
+	def, known := screenDefs[screen]
+	if !known || def.noNav {
+		cb.say("⛔️ نامعتبر")
+		return
+	}
+	switch def.arg {
+	case argNone:
+		if arg != "" {
+			cb.say("⛔️ نامعتبر")
+			return
+		}
+	case argMember:
+		// The pair is (presser, arg): it must be somebody else, and a member.
+		if !b.isOther(m.Key, arg) {
+			b.log.Warn("nav with a bad member", "member", m.Key, "screen", screen)
+			cb.say("⛔️ نامعتبر")
+			return
+		}
+	case argOptMember:
+		if arg != "" && !b.isOther(m.Key, arg) {
+			b.log.Warn("nav with a bad member", "member", m.Key, "screen", screen)
+			cb.say("⛔️ نامعتبر")
+			return
+		}
+	}
 
+	// The flow screens only make sense with a flow behind them.
 	switch screen {
-	case "bal":
-		t, err := b.balanceText(presser.Key)
-		if err == nil {
-			b.renderSt(ctx, chatID, presser.Key, st, t, backKeyboard())
+	case scAddWho:
+		if st.Flow == nil || st.Flow.Type == "" {
+			cb.say("⛔️ نامعتبر")
 			return
 		}
-	case "hist":
-		t, err := b.historyText(presser.Key)
-		if err == nil {
-			b.renderSt(ctx, chatID, presser.Key, st, t, backKeyboard())
+	case scAddAmount:
+		if !b.flowHasParty(m, st.Flow) {
+			cb.say("⛔️ نامعتبر")
 			return
 		}
-	case "cards":
-		b.renderSt(ctx, chatID, presser.Key, st, b.cardsText(), backKeyboard())
-		return
-	case "help":
-		b.renderSt(ctx, chatID, presser.Key, st, b.helpText(), backKeyboard())
-		return
-	case "settle":
-		t, err := b.settleListText(presser.Key)
-		if err == nil {
-			b.renderSt(ctx, chatID, presser.Key, st, t, b.settleKeyboard(presser.Key))
+	case scAddReason:
+		if st.Flow == nil || st.Flow.Amount <= 0 {
+			cb.say("⛔️ نامعتبر")
 			return
 		}
 	}
-	if screen == "home" {
-		b.renderSt(ctx, chatID, presser.Key, st, b.homeText(presser.Key), homeKeyboard())
-		return
-	}
-	b.log.Warn("nav render failed", "screen", screen)
-	b.renderSt(ctx, chatID, presser.Key, st, "خطای داخلی؛ دوباره تلاش کن.", homeKeyboard())
-}
 
-// settleKeyboard lists a «تسویه کردم» button per outstanding pair — always
-// my own pairs, because PairBalances is scoped by construction.
-func (b *Bot) settleKeyboard(me string) [][]telegram.InlineKeyboardButton {
-	var kb [][]telegram.InlineKeyboardButton
-	bs, err := b.st.PairBalances(me)
-	if err == nil {
-		for _, p := range bs {
-			other := p.Creditor
-			if p.Debtor != me {
-				other = p.Debtor
+	// Leaving a screen retires its card and the user's text that went with it.
+	b.spend(m, st)
+	b.dropUsers(ctx, m.ChatID, st, 0)
+	st.Err, st.Hint = "", ""
+	if !strings.HasPrefix(screen, "add.") {
+		st.Flow = nil
+	}
+
+	if screen == scBalSettle {
+		n, err := b.st.NetBalance(m.Key, arg)
+		if err != nil {
+			cb.say("خطای داخلی")
+			return
+		}
+		if n == 0 {
+			cb.say("حسابی بین شما باز نیست ✅")
+			screen, arg = scBal, ""
+		} else {
+			id, err := b.putDraft(m.Key, m.ChatID, payload{Kind: kindSettle, Settle: map[string]int64{arg: n}})
+			if err != nil {
+				b.log.Error("draft failed", "err", err.Error())
+				cb.say("خطای داخلی")
+				return
 			}
-			kb = append(kb, []telegram.InlineKeyboardButton{
-				{Text: "✅ تسویه با " + b.displayName(other), CallbackData: "set:" + other},
-			})
+			st.Pending = id
 		}
 	}
-	kb = append(kb, []telegram.InlineKeyboardButton{{Text: "⬅️ بازگشت", CallbackData: "nav:home"}})
-	return kb
+	st.Screen, st.Arg = screen, arg
+	b.show(ctx, m, st)
 }
 
-// ---- confirmation ----
+// ---- confirm / cancel ----
 
-func (b *Bot) onConfirm(ctx context.Context, presser *store.Member, chatID int64, id string, q *telegram.CallbackQuery) {
-	d, ok := b.takeDraft(ctx, presser, chatID, id, q)
+// expired is what a press on a spent, expired or vanished card gets (§5 rule 8).
+func (b *Bot) expired(ctx context.Context, m *store.Member, st *uiState, cb *cbCtx) {
+	cb.say("این مورد منقضی شده")
+	b.toHome(ctx, m, st, false)
+}
+
+// ownCard validates the draft behind a card button: it must be the member's,
+// live, and the very card on screen. It reports whether to carry on; the
+// refusal (and its UX) has already happened when it returns false.
+func (b *Bot) ownCard(ctx context.Context, m *store.Member, st *uiState, id string, cb *cbCtx) (*payload, bool) {
+	_, p, f := b.liveDraft(m, id)
+	switch f {
+	case draftForeign:
+		cb.say("⛔️ نامعتبر")
+		return nil, false
+	case draftGone:
+		b.expired(ctx, m, st, cb)
+		return nil, false
+	}
+	if id != st.Pending {
+		// A draft of mine, but not the card in front of me: never act on it.
+		cb.say("⛔️ نامعتبر")
+		return nil, false
+	}
+	return p, true
+}
+
+func (b *Bot) onOK(ctx context.Context, m *store.Member, st *uiState, id string, cb *cbCtx) {
+	p, ok := b.ownCard(ctx, m, st, id, cb)
 	if !ok {
 		return
 	}
-	p, err := decodePayload(d.Payload)
+	if p.Kind != kindAdd && p.Kind != kindSettle {
+		cb.say("⛔️ نامعتبر")
+		return
+	}
+	// The idempotency gate: only the first press of «✅ تایید» gets the draft.
+	d, err := b.st.ConsumeDraft(id, m.Key)
 	if err != nil {
-		b.log.Error("bad payload", "err", err.Error())
-		b.answer(ctx, q, "⛔️ نامعتبر")
+		b.log.Error("draft consume failed", "err", err.Error())
+		cb.say("خطای داخلی")
 		return
 	}
-
-	switch p.Kind {
-	case kindAdd:
-		b.commitAdd(ctx, presser, chatID, p, q)
-	case kindSettle:
-		b.commitSettle(ctx, presser, chatID, p, q)
-	default:
-		b.answer(ctx, q, "⛔️ نامعتبر")
-	}
-}
-
-// commitAdd writes the batch in one transaction, then tells the counterparties.
-func (b *Bot) commitAdd(ctx context.Context, presser *store.Member, chatID int64, p *payload, q *telegram.CallbackQuery) {
-	if len(p.Lines) == 0 {
-		b.answer(ctx, q, "⛔️ نامعتبر")
+	if d == nil {
+		b.expired(ctx, m, st, cb)
 		return
 	}
-	entries := make([]store.Entry, 0, len(p.Lines))
-	for _, l := range p.Lines {
-		// Re-check after the round trip through storage: the member table or
-		// the limits may have changed since the card was minted.
-		if err := b.checkLine(l.D, l.C, l.A, presser.Key); err != nil {
-			b.log.Warn("stored line rejected", "member", presser.Key, "err", err.Error())
-			b.answer(ctx, q, "⛔️ این حساب قابل ثبت نیست")
-			b.fail(ctx, chatID, presser.Key, "⛔️ کارت نامعتبر شد؛ دوباره بنویس.")
-			return
-		}
-		entries = append(entries, store.Entry{
-			Debtor:    l.D,
-			Creditor:  l.C,
-			Amount:    l.A,
-			Reason:    l.R,
-			CreatedBy: presser.Key,
-			CreatedAt: b.now(),
-		})
-	}
-	gid, err := b.st.AddEntries(entries)
-	if err != nil {
-		b.log.Error("add entries failed", "err", err.Error())
-		b.answer(ctx, q, "خطای داخلی")
-		b.fail(ctx, chatID, presser.Key, "⛔️ ثبت نشد؛ دوباره تلاش کن.")
-		return
-	}
-	b.answer(ctx, q, "✅ ثبت شد")
-
-	st := b.uiLoad(chatID)
 	st.Pending = ""
-	b.renderSt(ctx, chatID, presser.Key, st, b.doneAddText(presser.Key, entries), homeKeyboard())
-	b.notifyEntries(ctx, presser.Key, gid, entries)
-}
-
-func (b *Bot) commitSettle(ctx context.Context, presser *store.Member, chatID int64, p *payload, q *telegram.CallbackQuery) {
-	keys := p.Settle
-	if p.SettleAll {
-		keys = nil
-	}
-	keys = b.outstanding(presser.Key, keys)
-	if len(keys) == 0 {
-		b.answer(ctx, q, "✅ حسابی باز نیست")
-		b.renderHome(ctx, chatID, presser.Key)
-		return
-	}
-
-	paid := map[string]int64{}
-	var total int64
-	var settled []string
-	for _, k := range keys {
-		n, err := b.st.Settle(presser.Key, k, b.now())
-		if err != nil {
-			b.log.Error("settle failed", "pair", k, "err", err.Error())
-			continue
-		}
-		total += n
-		if n > 0 {
-			settled = append(settled, k)
-			paid[k] = n
-		}
-	}
-	if len(settled) == 0 {
-		b.answer(ctx, q, "✅ حسابی باز نیست")
-		b.renderHome(ctx, chatID, presser.Key)
-		return
-	}
-	b.answer(ctx, q, "✅ تسویه شد")
-
-	st := b.uiLoad(chatID)
-	st.Pending = ""
-	var text string
-	if len(settled) == 1 {
-		text = "✅ " + money.Toman(total) + " تسویه شد؛ حساب تو و " +
-			b.displayName(settled[0]) + " صفر شد.\n\n"
+	if p.Kind == kindAdd {
+		b.commitAdd(ctx, m, st, p, cb)
 	} else {
-		text = "✅ کل " + money.Toman(total) + " تسویه شد؛ همه حساب‌ها صفر شدند.\n\n"
+		b.commitSettle(ctx, m, st, p, cb)
 	}
-	text += "در تاریخچه با عنوان «تسویه» ثبت شد."
-	b.renderSt(ctx, chatID, presser.Key, st, text, homeKeyboard())
-	b.notifySettle(ctx, presser.Key, paid)
 }
 
-func (b *Bot) onCancel(ctx context.Context, presser *store.Member, chatID int64, id string, q *telegram.CallbackQuery) {
-	raw, err := b.st.GetDraft(id)
-	if err != nil {
-		b.answer(ctx, q, "خطای داخلی")
+func (b *Bot) onNo(ctx context.Context, m *store.Member, st *uiState, id string, cb *cbCtx) {
+	if _, ok := b.ownCard(ctx, m, st, id, cb); !ok {
 		return
 	}
-	if raw == nil {
-		b.answer(ctx, q, "این کارت دیگه معتبر نیست")
-		return
-	}
-	if raw.Owner != presser.Key || raw.ChatID != chatID {
-		b.log.Warn("cancel ownership check failed", "presser", presser.Key, "owner", raw.Owner)
-		b.answer(ctx, q, "⛔️ دسترسی نداری")
-		return
-	}
-	if _, err := b.st.ConsumeDraft(id, presser.Key); err != nil {
-		b.answer(ctx, q, "خطای داخلی")
-		return
-	}
-	b.answer(ctx, q, "لغو شد")
-	b.renderHome(ctx, chatID, presser.Key)
+	cb.say("لغو شد")
+	b.toHome(ctx, m, st, true)
 }
 
 // ---- clarification options ----
 
-func (b *Bot) onOption(ctx context.Context, presser *store.Member, chatID int64, id string, idx int, q *telegram.CallbackQuery) {
-	d, ok := b.takeDraft(ctx, presser, chatID, id, q)
+func (b *Bot) onOption(ctx context.Context, m *store.Member, st *uiState, id string, idx int, cb *cbCtx) {
+	p, ok := b.ownCard(ctx, m, st, id, cb)
 	if !ok {
 		return
 	}
-	p, err := decodePayload(d.Payload)
+	if p.Kind != kindClar || p.Clar == nil {
+		cb.say("⛔️ نامعتبر")
+		return
+	}
+	next, note, err := b.resolveOption(m, p.Clar, idx)
 	if err != nil {
-		b.log.Error("bad payload", "err", err.Error())
-		b.answer(ctx, q, "⛔️ نامعتبر")
+		b.log.Warn("clarification option rejected", "member", m.Key, "err", err.Error())
+		cb.say("⛔️ نامعتبر")
 		return
 	}
-
-	switch p.Kind {
-	case kindClarDir:
-		b.optionDir(ctx, presser, chatID, p, idx, q)
-	case kindClarSplit:
-		b.optionSplit(ctx, presser, chatID, p, idx, q)
-	case kindClarSmall:
-		b.optionSmall(ctx, presser, chatID, p, idx, q)
-	case kindClarWho:
-		if idx < 0 || idx >= len(p.ClarKeys) {
-			b.answer(ctx, q, "⛔️ نامعتبر")
-			return
-		}
-		other := p.ClarKeys[idx]
-		if b.memberByKey(other) == nil || other == presser.Key {
-			b.answer(ctx, q, "⛔️ نامعتبر")
-			return
-		}
-		b.answer(ctx, q, "")
-		b.renderSettleConfirm(ctx, presser.Key, chatID, []string{other})
-	default:
-		b.answer(ctx, q, "⛔️ نامعتبر")
-	}
-}
-
-// optionDir handles the three §8.8 case-1 buttons.
-func (b *Bot) optionDir(ctx context.Context, presser *store.Member, chatID int64, p *payload, idx int, q *telegram.CallbackQuery) {
-	if p.ClarAmt <= 0 || b.memberByKey(p.ClarKey) == nil || p.ClarKey == presser.Key {
-		b.answer(ctx, q, "⛔️ نامعتبر")
+	if d, err := b.st.ConsumeDraft(id, m.Key); err != nil || d == nil {
+		cb.say("قبلاً استفاده شده")
 		return
 	}
-	var lines []plLine
-	switch idx {
-	case 0:
-		lines = []plLine{{D: p.ClarKey, C: presser.Key, A: p.ClarAmt, R: p.ClarReason}}
-	case 1:
-		share := ceilShare(p.ClarAmt, 2)
-		lines = []plLine{{D: p.ClarKey, C: presser.Key, A: share, R: p.ClarReason}}
-	case 2:
-		lines = []plLine{{D: presser.Key, C: p.ClarKey, A: p.ClarAmt, R: p.ClarReason}}
-	default:
-		b.answer(ctx, q, "⛔️ نامعتبر")
+	st.Pending = ""
+	if next == nil {
+		// e.g. the pair was settled in the meantime
+		st.Screen, st.Hint = scNote, note
+		b.show(ctx, m, st)
 		return
 	}
-	b.offerAdd(ctx, presser, chatID, lines, clarifyRes(p, lines, 0, false), q)
-}
-
-// optionSplit handles «هر نفر X» versus «بین‌شون تقسیم».
-func (b *Bot) optionSplit(ctx context.Context, presser *store.Member, chatID int64, p *payload, idx int, q *telegram.CallbackQuery) {
-	if p.ClarAmt <= 0 || len(p.ClarKeys) == 0 || idx < 0 || idx > 1 {
-		b.answer(ctx, q, "⛔️ نامعتبر")
-		return
-	}
-	amounts := make([]int64, len(p.ClarKeys))
-	if idx == 0 {
-		for i := range amounts {
-			amounts[i] = p.ClarAmt
-		}
-	} else {
-		amounts = ceilSplit(p.ClarAmt, len(p.ClarKeys))
-	}
-
-	lines := make([]plLine, 0, len(p.ClarKeys))
-	for i, k := range p.ClarKeys {
-		if b.memberByKey(k) == nil || k == presser.Key {
-			b.answer(ctx, q, "⛔️ نامعتبر")
-			return
-		}
-		l := plLine{A: amounts[i], R: p.ClarReason}
-		if p.ClarIOwe {
-			l.D, l.C = presser.Key, k
-		} else {
-			l.D, l.C = k, presser.Key
-		}
-		lines = append(lines, l)
-	}
-	share := int64(0)
-	perPerson := false
-	if idx == 0 {
-		share, perPerson = p.ClarAmt, true
-	}
-	b.offerAdd(ctx, presser, chatID, lines, clarifyRes(p, lines, share, perPerson), q)
-}
-
-// optionSmall picks the scale of a «۲ تومن» amount and hands over to the
-// ordinary direction card.
-func (b *Bot) optionSmall(ctx context.Context, presser *store.Member, chatID int64, p *payload, idx int, q *telegram.CallbackQuery) {
-	if p.ClarSmall <= 0 || b.memberByKey(p.ClarKey) == nil || p.ClarKey == presser.Key {
-		b.answer(ctx, q, "⛔️ نامعتبر")
-		return
-	}
-	var amt int64
-	switch idx {
-	case 0:
-		amt = p.ClarSmall * b.mult()
-	case 1:
-		amt = p.ClarSmall
-	default:
-		b.answer(ctx, q, "⛔️ نامعتبر")
-		return
-	}
-	if amt <= 0 || amt > b.maxAmount() {
-		b.answer(ctx, q, "مبلغ نامعتبره")
-		b.fail(ctx, chatID, presser.Key, "⛔️ مبلغ خارج از محدوده است.")
-		return
-	}
-
-	opts := dirOptions(b.displayName(p.ClarKey), amt)
-	st := b.uiLoad(chatID)
-	st.Pending, st.Flow, st.Payload = "", "", ""
-	id, err := b.putDraft(presser.Key, chatID, payload{
-		Kind: kindClarDir, ClarKey: p.ClarKey, ClarAmt: amt,
-		ClarReason: p.ClarReason, Opts: opts,
-	})
+	nid, err := b.putDraft(m.Key, m.ChatID, *next)
 	if err != nil {
 		b.log.Error("draft failed", "err", err.Error())
-		b.answer(ctx, q, "خطای داخلی")
+		cb.say("خطای داخلی")
+		b.toHome(ctx, m, st, false)
 		return
 	}
-	st.Pending = id
-	b.answer(ctx, q, "")
-	b.renderSt(ctx, chatID, presser.Key, st, "🤔 کی به کی بدهکاره؟", optionsKeyboard(id, opts))
+	st.Pending = nid
+	st.Screen = scConf
+	if next.Kind == kindClar {
+		st.Screen = scClar
+	}
+	b.show(ctx, m, st) // the clarification card becomes the confirmation card in place
 }
 
-// offerAdd turns clarified lines into the normal confirmation card.
-func (b *Bot) offerAdd(ctx context.Context, presser *store.Member, chatID int64, lines []plLine, res parser.Result, q *telegram.CallbackQuery) {
-	for _, l := range lines {
-		if err := b.checkLine(l.D, l.C, l.A, presser.Key); err != nil {
-			b.log.Warn("clarified line rejected", "member", presser.Key, "err", err.Error())
-			b.answer(ctx, q, "⛔️ این حساب قابل ثبت نیست")
-			b.fail(ctx, chatID, presser.Key, "⛔️ این حساب قابل ثبت نیست؛ دوباره بنویس.")
-			return
+var errBadOption = errors.New("option out of range")
+
+// resolveOption turns the picked option into the next draft: a confirmation
+// card (add or settle) or, after the small-toman scale, the direction question.
+// A nil draft with a note means "nothing to do any more".
+func (b *Bot) resolveOption(m *store.Member, c *clarData, idx int) (*payload, string, error) {
+	me := m.Key
+	for _, k := range c.Keys {
+		if !b.isOther(me, k) {
+			return nil, "", fmt.Errorf("bad member %q", k)
 		}
 	}
-	st := b.uiLoad(chatID)
-	st.Pending, st.Flow, st.Payload = "", "", ""
-	id, err := b.putDraft(presser.Key, chatID, payload{Kind: kindAdd, Lines: lines})
-	if err != nil {
-		b.log.Error("draft failed", "err", err.Error())
-		b.answer(ctx, q, "خطای داخلی")
-		return
+	name := func(k string) string { return b.displayName(k) }
+
+	switch c.Case {
+	case parser.CaseSettleNoMember:
+		if idx >= len(c.Keys) {
+			return nil, "", errBadOption
+		}
+		nets := b.openNets(me, []string{c.Keys[idx]})
+		if len(nets) == 0 {
+			return nil, "حسابی بین شما باز نیست ✅", nil
+		}
+		return &payload{Kind: kindSettle, Settle: nets}, "", nil
+
+	case parser.CaseSmallToman:
+		if len(c.Keys) != 1 || idx > 1 || c.Small <= 0 {
+			return nil, "", errBadOption
+		}
+		amt := c.Small * 1000
+		if idx == 1 {
+			amt = c.Small * 1_000_000
+		}
+		if amt <= 0 || amt > b.maxAmount() {
+			return nil, "", errBadOption
+		}
+		if c.Dir != parser.ClarDirUnknown {
+			// The sentence already said who owes whom: straight to the card.
+			reason := orReason(c.Reason)
+			l := plLine{D: c.Keys[0], C: me, A: amt, R: reason}
+			if c.Dir == parser.ClarDirIOweThem {
+				l.D, l.C = me, c.Keys[0]
+			}
+			return b.checked(me, payload{Kind: kindAdd, Lines: []plLine{l},
+				Groups: []cardGroup{{Reason: reason, Total: amt, Idx: []int{0}}}})
+		}
+		return &payload{Kind: kindClar, Clar: &clarData{
+			Case: parser.CaseAmbiguousMember, Keys: c.Keys, Amount: amt, Reason: c.Reason}}, "", nil
+
+	case parser.CaseAmbiguousMember:
+		if len(c.Keys) != 1 || c.Amount <= 0 || idx > 2 {
+			return nil, "", errBadOption
+		}
+		x := c.Keys[0]
+		reason := orReason(c.Reason)
+		var p payload
+		switch idx {
+		case 0:
+			p.Lines = []plLine{{D: x, C: me, A: c.Amount, R: reason}}
+			p.Groups = []cardGroup{{Reason: reason, Total: c.Amount, Idx: []int{0}}}
+		case 1:
+			share := ceilShare(c.Amount, 2)
+			p.Lines = []plLine{{D: x, C: me, A: share, R: reason}}
+			p.Groups = []cardGroup{{Spend: true, Reason: reason, Total: c.Amount,
+				Names: []string{"تو", name(x)}, Share: share, Idx: []int{0}}}
+		case 2:
+			p.Lines = []plLine{{D: me, C: x, A: c.Amount, R: reason}}
+			p.Groups = []cardGroup{{Reason: reason, Total: c.Amount, Idx: []int{0}}}
+		}
+		p.Kind = kindAdd
+		return b.checked(me, p)
+
+	case parser.CaseSplitAmongList:
+		if len(c.Keys) < 2 || c.Amount <= 0 || idx > 1 {
+			return nil, "", errBadOption
+		}
+		reason := orReason(c.Reason)
+		// «هر نفر N»: everybody listed owes N. «N بین‌شون تقسیم»: N is the total.
+		each := c.Amount
+		if idx == 1 {
+			each = ceilShare(c.Amount, len(c.Keys))
+		}
+		g := cardGroup{Reason: reason, Share: each, PerPerson: idx == 0, Total: each * int64(len(c.Keys))}
+		if idx == 1 {
+			g.Total = c.Amount
+		}
+		p := payload{Kind: kindAdd}
+		for i, k := range c.Keys {
+			l := plLine{D: k, C: me, A: each, R: reason}
+			if c.IOwe {
+				l.D, l.C = me, k
+			}
+			p.Lines = append(p.Lines, l)
+			g.Idx = append(g.Idx, i)
+			g.Names = append(g.Names, name(k))
+		}
+		p.Groups = []cardGroup{g}
+		return b.checked(me, p)
 	}
-	st.Pending = id
-	b.answer(ctx, q, "")
-	b.renderSt(ctx, chatID, presser.Key, st, b.confirmText(res, presser.Key), confirmKeyboard(id))
+	return nil, "", errBadOption
 }
 
-// ---- settle buttons ----
-
-func (b *Bot) onSettleAsk(ctx context.Context, presser *store.Member, chatID int64, other string) {
-	if b.memberByKey(other) == nil || other == presser.Key {
-		b.fail(ctx, chatID, presser.Key, "⛔️ جفت نامعتبر است.")
-		return
+// checked validates every line of a built payload before it becomes a card.
+func (b *Bot) checked(me string, p payload) (*payload, string, error) {
+	if err := b.checkLines(p.Lines, me); err != nil {
+		return nil, "", err
 	}
-	keys := b.outstanding(presser.Key, []string{other})
-	if len(keys) == 0 {
-		b.render(ctx, chatID, presser.Key, "✅ حسابی باز نیست.", homeKeyboard())
-		return
-	}
-	b.renderSettleConfirm(ctx, presser.Key, chatID, keys)
-}
-
-func (b *Bot) onSettleDo(ctx context.Context, presser *store.Member, chatID int64, target string) {
-	var keys []string
-	if target != "all" {
-		keys = []string{target}
-	}
-	b.commitSettle(ctx, presser, chatID, &payload{Settle: keys, SettleAll: target == "all"}, nil)
+	return &p, "", nil
 }

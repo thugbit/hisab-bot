@@ -1,10 +1,10 @@
 // Package bot wires the parser, the store and the Telegram client together.
 //
-// It owns everything that is *not* pure logic: the menus, the §5
-// one-message-per-user lifecycle, fail-closed callback re-validation, pair
-// notifications, the Friday reminder, the 04:00 retention sweep and the
-// per-user rate limit. The parser stays pure and the store stays the only
-// writer of money.
+// It owns everything that is *not* pure logic: the screens and menus, the §5
+// one-message-per-user lifecycle, the button entry flow, fail-closed callback
+// re-validation, undo, pair notifications, the Friday reminder, the 04:00
+// retention sweep and the per-user rate limit. The parser stays pure and the
+// store stays the only writer of money.
 package bot
 
 import (
@@ -48,7 +48,7 @@ const (
 	defaultPollSeconds = 30
 	defaultRetainDays  = 60
 	defaultRatePerMin  = 20
-	defaultDraftTTL    = 10 * time.Minute
+	defaultDraftTTL    = 15 * time.Minute
 	defaultReminder    = "FRI 18:00"
 	defaultTZ          = "Asia/Tehran"
 )

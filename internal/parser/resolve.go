@@ -10,10 +10,11 @@ import (
 type dirKind int
 
 const (
-	dirNone    dirKind = iota
-	dirTheyOwe         // the member owes the sender
-	dirIOwe            // the sender owes the member
-	dirPair            // two non-sender members: A owes B
+	dirNone     dirKind = iota
+	dirTheyOwe          // the member owes the sender
+	dirIOwe             // the sender owes the member
+	dirPair             // two non-sender members: A owes B
+	dirConflict         // two frames disagree: never guess
 )
 
 // dirResult carries a direction plus, for dirPair, the two endpoints.
@@ -28,25 +29,31 @@ func resolve(toks []tok, amounts []amountOcc, perPersonIdx int,
 	members *Members, senderIdx int, opt Options, raw string) Result {
 
 	if len(amounts) > maxSegments {
-		return unintelligible(ReasonTooLong,
-			"پیام خیلی طولانیه؛ کوتاه‌تر بنویس (هر حساب یک جمله)")
+		return unintelligible(ReasonTooLong, hintTooLong)
 	}
 
 	mentions := memberMentions(toks)
 	selfMentioned := hasSelf(toks, senderIdx)
 
+	// «عرفان و سارا …»: an unknown name inside a list must not be silently
+	// dropped from the debt (§8.9).
+	if name, ok := unknownInList(toks, raw); ok {
+		return unintelligible(ReasonUnknownName, hintUnknownName+name)
+	}
+
 	// No amount at all: settle was already tried by the caller.
 	if len(amounts) == 0 {
 		if len(mentions) == 0 {
 			if selfMentioned && hasDirectionCue(toks) {
-				return unintelligible(ReasonSelfDebt, "حساب با خودت نمیشه ثبت کرد")
+				return unintelligible(ReasonSelfDebt, hintSelfDebt)
 			}
-			if name, ok := unknownCandidate(toks); ok {
-				return unintelligible(ReasonUnknownName, "این اسم رو نمیشناسم: "+name)
+			if name, ok := unknownCandidate(toks, raw, true); ok {
+				return unintelligible(ReasonUnknownName, hintUnknownName+name)
 			}
-			return unintelligible(ReasonMissingPerson, missingPersonHint)
+			// No amount, no person, no debt wording: chit-chat.
+			return unintelligible(ReasonGreeting, hintGreeting)
 		}
-		return unintelligible(ReasonMissingAmount, missingAmountHint)
+		return unintelligible(ReasonMissingAmount, hintMissingAmount)
 	}
 
 	// Per-person amounts (E5) are resolved before segmentation because they
@@ -72,13 +79,25 @@ func resolveSingle(toks []tok, a amountOcc, mentions []int, selfMentioned bool,
 	// but «ناهار» is still what the money was for.
 	reason := reasonText(raw, toks, 0, len(toks))
 
+	// E6: «نصف ۴۰۰ رو ممد بده» — half of the amount, owed by the one member.
+	if hasHalfWord(toks) && len(nonSelf) == 1 {
+		if memberDir(toks, toks, nonSelf[0], senderIdx) == dirIOwe {
+			return buildHalfIOwe(a, nonSelf[0], reason, members, senderIdx)
+		}
+		return buildSplit(toks, a, mentions, nonSelf, members, senderIdx, opt, raw)
+	}
+
 	// Direction frames (§8.2), evaluated globally but bound to each member.
 	if d, ok := matchDirPair(toks, senderIdx); ok {
 		return buildDebt(toks, a, []int{d.a}, members, senderIdx, raw, &d)
 	}
 	dirs := map[int]dirKind{}
 	for _, m := range nonSelf {
-		if d := matchMemberDir(toks, m, senderIdx); d != dirNone {
+		switch d := memberDir(toks, toks, m, senderIdx); d {
+		case dirConflict:
+			return unintelligible(ReasonAmbiguous, hintConflict)
+		case dirNone:
+		default:
 			dirs[m] = d
 		}
 	}
@@ -86,23 +105,24 @@ func resolveSingle(toks []tok, a amountOcc, mentions []int, selfMentioned bool,
 	if len(dirs) > 0 {
 		// A list of members with a shared owes-me marker but no «هرکدوم»
 		// needs clarification (§8.8 case 3).
-		if len(nonSelf) > 1 && allSame(dirs, dirTheyOwe) {
+		if len(nonSelf) > 1 && allSame(dirs, dirTheyOwe) && len(dirs) == len(nonSelf) {
 			cl := clarify(CaseSplitAmongList,
 				"سهم هر نفر مشخص نیست",
-				[]string{"هر نفر " + money.Format(a.val), "بین‌شون تقسیم"},
+				splitAmongOptions(a.val),
 				nonSelf, a.val)
 			cl.Clarify.Reason = reason
 			return cl
 		}
-		if len(nonSelf) > 1 && allSame(dirs, dirIOwe) {
+		if len(nonSelf) > 1 && allSame(dirs, dirIOwe) && len(dirs) == len(nonSelf) {
 			r := clarify(CaseSplitAmongList,
 				"سهم هر نفر مشخص نیست",
-				[]string{"هر نفر " + money.Format(a.val), "بین‌شون تقسیم"},
+				splitAmongOptions(a.val),
 				nonSelf, a.val)
 			r.Clarify.IOwe = true
+			r.Clarify.Reason = reason
 			return r
 		}
-		if len(dirs) == 1 {
+		if len(dirs) == 1 && len(nonSelf) == 1 {
 			for m, d := range dirs {
 				if d == dirTheyOwe {
 					return buildDebt(toks, a, []int{m}, members, senderIdx, raw, nil)
@@ -111,27 +131,27 @@ func resolveSingle(toks []tok, a amountOcc, mentions []int, selfMentioned bool,
 					&dirResult{kind: dirIOwe, a: m})
 			}
 		}
-		return unintelligible(ReasonAmbiguous, baseHint)
+		return unintelligible(ReasonAmbiguous, hintConflict)
 	}
 
 	// No direction. A split or exclusion marker (or «X حساب کرد») makes this
 	// an expense even when nobody is named («۹۰۰ بین همه»).
-	if hasSplitTrigger(toks) {
+	if hasSplitTrigger(toks, senderIdx) {
 		return buildSplit(toks, a, mentions, nonSelf, members, senderIdx, opt, raw)
 	}
 
 	if len(nonSelf) == 0 {
 		if len(mentions) > 0 {
 			// Only the sender was named: that is a self-debt.
-			return unintelligible(ReasonSelfDebt, "حساب با خودت نمیشه ثبت کرد")
+			return unintelligible(ReasonSelfDebt, hintSelfDebt)
 		}
 		if selfMentioned && hasDirectionCue(toks) {
-			return unintelligible(ReasonSelfDebt, "حساب با خودت نمیشه ثبت کرد")
+			return unintelligible(ReasonSelfDebt, hintSelfDebt)
 		}
-		if name, ok := unknownCandidate(toks); ok {
-			return unintelligible(ReasonUnknownName, "این اسم رو نمیشناسم: "+name)
+		if name, ok := unknownCandidate(toks, raw, false); ok {
+			return unintelligible(ReasonUnknownName, hintUnknownName+name)
 		}
-		return unintelligible(ReasonMissingPerson, missingPersonHint)
+		return unintelligible(ReasonMissingPerson, hintMissingPerson)
 	}
 
 	if len(mentions) == 1 && len(nonSelf) == 1 {
@@ -140,9 +160,9 @@ func resolveSingle(toks []tok, a amountOcc, mentions []int, selfMentioned bool,
 		cl := clarify(CaseAmbiguousMember,
 			members.Get(m).DisplayName+" "+money.Toman(a.val)+"؟",
 			[]string{
-				members.Get(m).DisplayName + " کل " + money.Toman(a.val) + " رو بهم بدهکاره",
-				"نصف‌نصف (من و " + members.Get(m).DisplayName + ")",
-				"من به " + members.Get(m).DisplayName + " بدهکارم",
+				"🟢 " + members.Get(m).DisplayName + " کل " + money.Format(a.val) + " رو بهم بدهکاره",
+				"➗ نصف‌نصف (من و " + members.Get(m).DisplayName + ")",
+				"🔴 من به " + members.Get(m).DisplayName + " بدهکارم",
 			},
 			[]int{m}, a.val)
 		cl.Clarify.Reason = reason
@@ -162,7 +182,7 @@ func resolveMulti(toks []tok, amounts []amountOcc, mentions []int,
 	// has a member token between them and stays two segments.
 	for i := 1; i < len(amounts); i++ {
 		if onlyConjunction(toks, amounts[i-1].e, amounts[i].s) {
-			return unintelligible(ReasonAmbiguous, baseHint)
+			return unintelligible(ReasonMultipleAmounts, hintMultipleAmounts)
 		}
 	}
 
@@ -172,91 +192,201 @@ func resolveMulti(toks []tok, amounts []amountOcc, mentions []int,
 	for ai, a := range amounts {
 		ti := findNearestMemberTok(toks, a, used, senderIdx)
 		if ti < 0 {
-			return unintelligible(ReasonMultipleAmounts, "یک مبلغ بنویس، نه چندتا")
+			return unintelligible(ReasonMultipleAmounts, hintMultipleAmounts)
 		}
 		assigned[ai] = toks[ti].member
 		bound[ai] = ti
 	}
 
+	// Segment windows. A segment runs from just after the previous amount (or
+	// the start) — pulled back over the prepositions and «من» that introduce
+	// its member («و من به عرفان») — up to the next segment's start, so a
+	// reason on either side of its amount survives (§8.5) and segments never
+	// bleed into each other.
+	lo := make([]int, len(amounts))
+	hi := make([]int, len(amounts))
+	for ai := range amounts {
+		if ai == 0 {
+			lo[ai] = 0
+		} else {
+			lo[ai] = segmentStart(toks, bound[ai], amounts[ai-1].e)
+			if lo[ai] <= lo[ai-1] {
+				lo[ai] = bound[ai]
+			}
+			// Windows never overlap or run backwards, whatever order the
+			// member tokens appear in («ممد ۱۰۰ ۲۰۰ عرفان»).
+			if lo[ai] < lo[ai-1] {
+				lo[ai] = lo[ai-1]
+			}
+		}
+	}
+	for ai := range amounts {
+		if ai+1 < len(amounts) {
+			hi[ai] = lo[ai+1]
+		} else {
+			hi[ai] = len(toks)
+		}
+	}
+
+	// Global markers apply to segments without their own (§8.6).
+	global := globalDir(toks)
+
 	var lines []Line
 	var groups []GroupView
-	prevEnd := 0
+	var notes []string
 	for ai, a := range amounts {
-		// Segment window: from the previous boundary (or the start) up to the
-		// member token bound to the next amount, so a reason on either side
-		// of its amount survives (§8.5) and segments never bleed into each
-		// other.
-		lo := 0
-		if ai > 0 {
-			lo = bound[ai]
-			if lo < prevEnd {
-				lo = prevEnd
-			}
-		}
-		hi := len(toks)
-		if ai+1 < len(amounts) && bound[ai+1] > lo {
-			hi = bound[ai+1]
-		}
-		prevEnd = a.e
 		m := assigned[ai]
+		window := toks[lo[ai]:hi[ai]]
 		var d dirResult
-		switch {
-		case isSelfMember(m, senderIdx):
-			d = dirResult{kind: dirTheyOwe, a: m} // caught later as self-debt
-		default:
-			k := matchMemberDir(toks, m, senderIdx)
-			switch k {
-			case dirNone:
-				if hasDirToMe(toks) {
-					k = dirTheyOwe
-				}
-			case dirIOwe:
-				// sender owes m
+		if pair, ok := matchDirPair(window, senderIdx); ok {
+			// «عرفان به ممد ۲۰۰»: a debt between two other people (§3.6). A
+			// mixed sentence records only the sender's own parts and says so
+			// on the card.
+			if pair.a != senderIdx && pair.b != senderIdx {
+				notes = append(notes, skippedNote(raw, toks, lo[ai], hi[ai]))
+				continue
 			}
+			d = pair
+			m = pair.a
+		} else if isSelfMember(m, senderIdx) {
+			d = dirResult{kind: dirTheyOwe, a: m} // caught later as self-debt
+		} else {
+			k := memberDir(window, toks, m, senderIdx)
 			if k == dirNone {
-				k = dirTheyOwe
+				k = global
+			}
+			switch k {
+			case dirTheyOwe, dirIOwe:
+			case dirConflict:
+				return unintelligible(ReasonAmbiguous, hintConflict)
+			default:
+				return unintelligible(ReasonAmbiguous, hintNoDirection)
 			}
 			d = dirResult{kind: k, a: m}
 		}
-		r := reasonText(raw, toks, lo, hi)
+		r := reasonText(raw, toks, lo[ai], hi[ai])
 		line, grp := debtLine(toks, a, []int{m}, r, members, senderIdx, &d)
+		grp.LineIdx = []int{len(lines)}
 		lines = append(lines, line)
 		groups = append(groups, grp)
 	}
+	if len(lines) == 0 {
+		return unintelligible(ReasonAccess, hintAccess)
+	}
 
-	res := Result{Status: Understood, Intent: IntentAdd, Lines: lines, Groups: groups}
+	res := Result{Status: Understood, Intent: IntentAdd, Lines: lines, Groups: groups, Notes: notes}
 	return validate(res, senderIdx, members)
 }
 
+// skippedNote tells the sender which part of a mixed sentence was not
+// recorded because it does not involve them (§3.6).
+func skippedNote(raw string, toks []tok, lo, hi int) string {
+	for lo < hi && toks[lo].kind == tkConj {
+		lo++
+	}
+	for hi > lo && toks[hi-1].kind == tkConj {
+		hi--
+	}
+	text := ""
+	if lo < hi && toks[lo].start >= 0 && toks[hi-1].end <= len(raw) && toks[lo].start < toks[hi-1].end {
+		text = collapseSpace(raw[toks[lo].start:toks[hi-1].end])
+		if rs := []rune(text); len(rs) > 40 {
+			text = string(rs[:40])
+		}
+	}
+	return "«" + text + "» ثبت نشد؛ فقط حساب‌هایی که خودت توشون هستی ثبت میشه"
+}
+
+// segmentStart walks back from a member token over the words that introduce
+// it, never crossing the end of the previous amount.
+func segmentStart(toks []tok, memberTok, floor int) int {
+	i := memberTok
+	for i-1 >= floor {
+		switch toks[i-1].kind {
+		case tkSelf, tkPrepTo, tkPrepFrom, tkPrepFor, tkPrepWith, tkDirToMe:
+			i--
+			continue
+		case tkMember:
+			// «عرفان به ممد ۲۰۰»: the subject before the preposition belongs
+			// to the same segment as the member the amount bound to.
+			if toks[i].kind == tkPrepTo || toks[i].kind == tkPrepFrom {
+				i--
+				continue
+			}
+		}
+		break
+	}
+	return i
+}
+
+// globalDir derives the message-wide direction from bare markers («به من»
+// pointing at the sender, first-person «بدهکارم»). It is dirNone when there is
+// no marker and dirConflict when markers disagree.
+func globalDir(toks []tok) dirKind {
+	they := hasDirToMe(toks)
+	mine := hasAnyVerb(toks, iOweVerbs)
+	switch {
+	case they && mine:
+		return dirConflict
+	case they:
+		return dirTheyOwe
+	case mine:
+		return dirIOwe
+	}
+	return dirNone
+}
+
 // resolvePerPerson implements E5: «نفری N» means each non-me participant
-// owes exactly N, with an optional total that must agree (§8.4, §8.3).
+// owes exactly N, with an optional total that must agree (§8.4, §8.3). When
+// the sentence says the sender owes («من به ممد و عرفان هرکدوم ۱۰۰ بدهکارم»)
+// the lines run the other way.
 func resolvePerPerson(toks []tok, amounts []amountOcc, perPersonIdx int,
 	members *Members, senderIdx int, raw string) Result {
 
 	pp := amounts[perPersonIdx]
 	var total *amountOcc
 	for i := range amounts {
-		if i != perPersonIdx {
-			total = &amounts[i]
-			break
+		if i == perPersonIdx {
+			continue
 		}
+		if total != nil {
+			return unintelligible(ReasonMultipleAmounts, hintMultipleAmounts)
+		}
+		total = &amounts[i]
 	}
 
 	mentions := memberMentions(toks)
-	nonSelf := nonSelfMembers(mentions, senderIdx)
-	if len(nonSelf) == 0 {
-		return unintelligible(ReasonMissingPerson, missingPersonHint)
-	}
 	p := participants(toks, mentions, senderIdx, members)
+	if len(p) == 0 {
+		return noParticipants(toks, mentions, senderIdx)
+	}
+	nonSelf := nonSelfMembers(p, senderIdx)
+	if len(nonSelf) == 0 {
+		return noParticipants(toks, mentions, senderIdx)
+	}
+
+	// Direction: every named member must agree.
+	dir := dirNone
+	for _, x := range nonSelf {
+		k := memberDir(toks, toks, x, senderIdx)
+		if k == dirConflict || (dir != dirNone && k != dirNone && k != dir) {
+			return unintelligible(ReasonAmbiguous, hintConflict)
+		}
+		if k != dirNone {
+			dir = k
+		}
+	}
 
 	if total != nil && total.val != pp.val*int64(len(p)) {
-		return unintelligible(ReasonAmbiguous,
-			"مبلغ کل با سهم هر نفر جور نیست")
+		return unintelligible(ReasonTotalMismatch, hintTotalMismatch)
 	}
 
-	lo := 0
-	hi := len(toks)
-	r := reasonText(raw, toks, lo, hi)
+	r := reasonText(raw, toks, 0, len(toks))
+
+	// E8: another member paid — the sender owes that member the per-person share.
+	if x, ok := theyPaid(toks, senderIdx, members); ok && dir == dirNone {
+		return buildTheyPaidShare(pp.val, pp.val*int64(len(p)), p, x, r, true, members, senderIdx)
+	}
 
 	var lines []Line
 	var idx []int
@@ -264,16 +394,20 @@ func resolvePerPerson(toks []tok, amounts []amountOcc, perPersonIdx int,
 		if isSelfMember(x, senderIdx) {
 			continue
 		}
-		idx = append(idx, len(lines))
-		lines = append(lines, Line{
+		l := Line{
 			Debtor:   members.Get(x).Key,
 			Creditor: members.Get(senderIdx).Key,
 			Amount:   pp.val,
 			Reason:   orDash(r),
-		})
+		}
+		if dir == dirIOwe {
+			l.Debtor, l.Creditor = l.Creditor, l.Debtor
+		}
+		idx = append(idx, len(lines))
+		lines = append(lines, l)
 	}
 	if len(lines) == 0 {
-		return unintelligible(ReasonSelfDebt, "حساب با خودت نمیشه ثبت کرد")
+		return noParticipants(toks, mentions, senderIdx)
 	}
 
 	grp := GroupView{
@@ -353,7 +487,7 @@ func buildSplit(toks []tok, a amountOcc, mentions, nonSelf []int,
 
 	p := participants(toks, mentions, senderIdx, members)
 	if len(p) == 0 {
-		return unintelligible(ReasonAmbiguous, baseHint)
+		return noParticipants(toks, mentions, senderIdx)
 	}
 
 	// E6: «نصف» halves the amount for the single named member.
@@ -386,7 +520,7 @@ func buildSplit(toks []tok, a amountOcc, mentions, nonSelf []int,
 		})
 	}
 	if len(lines) == 0 {
-		return unintelligible(ReasonSelfDebt, "حساب با خودت نمیشه ثبت کرد")
+		return noParticipants(toks, mentions, senderIdx)
 	}
 
 	grp := GroupView{
@@ -407,6 +541,14 @@ func buildTheyPaid(toks []tok, a amountOcc, p []int, x int, r string,
 	members *Members, senderIdx int) Result {
 
 	share := ceilDiv(a.val, int64(len(p)))
+	return buildTheyPaidShare(share, a.val, p, x, r, false, members, senderIdx)
+}
+
+// buildTheyPaidShare records «I owe X share» for an expense X paid and notes
+// every share that was left out.
+func buildTheyPaidShare(share, total int64, p []int, x int, r string, perPerson bool,
+	members *Members, senderIdx int) Result {
+
 	line := Line{
 		Debtor:   members.Get(senderIdx).Key,
 		Creditor: members.Get(x).Key,
@@ -423,10 +565,11 @@ func buildTheyPaid(toks []tok, a amountOcc, p []int, x int, r string,
 	}
 	grp := GroupView{
 		Label:        "خروج",
-		Total:        a.val,
+		Total:        total,
 		Reason:       orDash(r),
 		Participants: participantNames(p, senderIdx, members),
 		Share:        share,
+		PerPerson:    perPerson,
 		LineIdx:      []int{0},
 		Note:         strings.Join(notes, "؛ "),
 	}
@@ -435,4 +578,54 @@ func buildTheyPaid(toks []tok, a amountOcc, p []int, x int, r string,
 		Lines: []Line{line}, Groups: []GroupView{grp}, Notes: notes,
 	}
 	return validate(res, senderIdx, members)
+}
+
+// buildHalfIOwe is E6 with the sender as the debtor: «نصف ۴۰۰ رو به ممد
+// بدهکارم» records half the amount owed to the named member.
+func buildHalfIOwe(a amountOcc, m int, r string, members *Members, senderIdx int) Result {
+	share := ceilDiv(a.val, 2)
+	line := Line{
+		Debtor:   members.Get(senderIdx).Key,
+		Creditor: members.Get(m).Key,
+		Amount:   share,
+		Reason:   orDash(r),
+	}
+	grp := GroupView{
+		Label:        "خروج",
+		Total:        a.val,
+		Reason:       orDash(r),
+		Participants: participantNames([]int{senderIdx, m}, senderIdx, members),
+		Share:        share,
+		LineIdx:      []int{0},
+	}
+	res := Result{Status: Understood, Intent: IntentAdd, Lines: []Line{line}, Groups: []GroupView{grp}}
+	return validate(res, senderIdx, members)
+}
+
+// noParticipants explains a split that ended up with nobody to charge: a
+// contradiction when the sentence names people («دو نفری» with three names),
+// a self-debt when only the sender was named, otherwise a missing person.
+func noParticipants(toks []tok, mentions []int, senderIdx int) Result {
+	all, excl := false, false
+	for _, t := range toks {
+		all = all || allMembersWords[t.text]
+		excl = excl || t.kind == tkExclude
+	}
+	if all && excl {
+		return unintelligible(ReasonAmbiguous, hintAmbiguous) // «سه نفری» + «بدون من»
+	}
+	for _, m := range mentions {
+		if m != senderIdx {
+			return unintelligible(ReasonAmbiguous, hintAmbiguous)
+		}
+	}
+	if len(mentions) > 0 || hasSelf(toks, senderIdx) && hasDirectionCue(toks) {
+		return unintelligible(ReasonSelfDebt, hintSelfDebt)
+	}
+	return unintelligible(ReasonMissingPerson, hintMissingPerson)
+}
+
+// splitAmongOptions are the §8.8 case 3 buttons: [هر نفر N] [N بین‌شون تقسیم].
+func splitAmongOptions(n int64) []string {
+	return []string{"هر نفر " + money.Format(n), money.Format(n) + " بین‌شون تقسیم"}
 }

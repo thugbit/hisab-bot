@@ -1,34 +1,47 @@
 package parser
 
-// Direction frames (§8.2). Every frame is evaluated over the whole token
-// stream but is bound to one specific member, so multi-segment messages can
-// carry different directions per segment.
+// Direction frames (§8.2). A frame is evaluated over one window of tokens (a
+// whole single-amount message, or one segment of a multi-amount message) and
+// is bound to one specific member, so segments can carry different
+// directions.
+//
+// All frames are tried and their verdicts collected: one distinct verdict
+// wins, two different verdicts are a conflict (the parser never guesses), and
+// the bare «به من» marker only decides when no more specific frame matched.
 
 // wordSets used by the frames.
 var (
+	// giveVerbs: I handed X money → X owes me.
 	giveVerbs = map[string]bool{
 		"دادم": true, "قرض دادم": true, "ریختم": true, "پرداختم": true,
 		"کارت به کارت کردم": true, "پول دادم": true, "دادی": true,
 	}
+	// receiveVerbs: I took money from X → I owe X.
 	receiveVerbs = map[string]bool{
 		"گرفتم": true, "قرض گرفتم": true, "گرفتن": true,
 	}
-	claimVerbs = map[string]bool{
-		"طلب دارم": true, "طلبم": true, "طلب داره": true, "طلب داری": true,
-	}
-	theyBoughtVerbs = map[string]bool{
-		"گرفت": true, "خرید": true, "حساب کرد": true, "پرداخت کرد": true,
-		"خریدن": true, "پرداخت": true,
-	}
+	// claimFirst: «از X … طلب دارم» → X owes me.
+	claimFirst = map[string]bool{"طلب دارم": true, "طلبم": true}
+	// claimThird: «X ازم … طلب داره» → I owe X.
+	claimThird = map[string]bool{"طلب داره": true, "طلب دارد": true, "طلب داری": true}
+	// iBoughtVerbs: I paid for X → X owes me.
 	iBoughtVerbs = map[string]bool{
 		"گرفتم": true, "خریدم": true, "حساب کردم": true, "پرداختم": true,
 	}
-	theyGaveVerbs = map[string]bool{
-		"داد": true, "ریخت": true, "دادن": true, "ریختن": true,
+	// theyActVerbs: X paid / bought / gave for me → I owe X.
+	theyActVerbs = map[string]bool{
+		"گرفت": true, "خرید": true, "حساب کرد": true, "پرداخت کرد": true,
+		"خریدن": true, "پرداخت": true, "داد": true, "ریخت": true, "دادن": true,
+		"ریختن": true, "کشید": true, "خرج کرد": true,
 	}
+	// theyPaidVerbs: E8 verbs, X is the payer in a split.
 	theyPaidVerbs = map[string]bool{
 		"حساب کرد": true, "خرج کرد": true, "داد": true, "کشید": true,
 		"پرداخت": true, "پرداخت کرد": true,
+	}
+	// iOweVerbs are first-person «I owe» predicates.
+	iOweVerbs = map[string]bool{
+		"بدهکارم": true, "بدم": true, "بدهکاریم": true, "بدهیم": true,
 	}
 )
 
@@ -38,8 +51,8 @@ func isSelfTok(t tok, senderIdx int) bool {
 }
 
 // matchDirPair finds the canonical «X به Y N» frame (§8.2), where both X and
-// Y are participants. It deliberately ignores «به من», which is merged into
-// tkDirToMe before tagging.
+// Y are participants, and its «X از Y N طلب داره» twin. It deliberately
+// ignores «به من», which is merged into tkDirToMe before tagging.
 func matchDirPair(toks []tok, senderIdx int) (dirResult, bool) {
 	for i := 0; i+2 < len(toks); i++ {
 		if toks[i].kind != tkMember || toks[i].member == senderIdx {
@@ -54,67 +67,188 @@ func matchDirPair(toks []tok, senderIdx int) (dirResult, bool) {
 		}
 		return dirResult{kind: dirPair, a: toks[i].member, b: n.member}, true
 	}
+	// «X از Y … طلب داره»: Y owes X.
+	for i := 0; i+2 < len(toks); i++ {
+		if toks[i].kind != tkMember || toks[i].member == senderIdx {
+			continue
+		}
+		if toks[i+1].kind != tkPrepFrom || toks[i+2].kind != tkMember {
+			continue
+		}
+		if hasAnyVerb(toks[i+3:], claimThird) {
+			return dirResult{kind: dirPair, a: toks[i+2].member, b: toks[i].member}, true
+		}
+	}
 	return dirResult{}, false
 }
 
-// matchMemberDir evaluates the ordered frame list for one member. It returns
-// dirNone when no frame applies.
-func matchMemberDir(toks []tok, m, senderIdx int) dirKind {
-	// R1: «من به X …» / «علی به X …» → I owe X.
-	for i := 0; i+2 < len(toks); i++ {
-		if !isSelfTok(toks[i], senderIdx) {
-			continue
-		}
-		if toks[i+1].kind != tkPrepTo {
-			continue
-		}
-		if toks[i+2].kind == tkMember && toks[i+2].member == m {
-			return dirIOwe
-		}
-	}
+// memberDir evaluates every frame for member m over the window and returns
+// the single verdict, dirNone when nothing applies, or dirConflict when two
+// frames disagree.
+//
+// Structure (prepositions, spans) is read from the window; the sentence-final
+// predicate («… دادم», «… طلب دارم», «… بدهکارم») is read from the whole
+// message, because «به ممد ۱۰۰ و به عرفان ۲۰۰ دادم» puts one verb after both
+// segments.
+func memberDir(w, all []tok, m, senderIdx int) dirKind {
+	verdicts := map[dirKind]bool{}
+	set := func(k dirKind) { verdicts[k] = true }
 
-	// R2: «از X … طلب دارم» → X owes me.
-	if hasPrepObject(toks, tkPrepFrom, m) && hasAnyVerb(toks, claimVerbs) {
-		return dirTheyOwe
-	}
+	hasGive := hasAnyVerb(all, giveVerbs)
+	hasReceive := hasAnyVerb(all, receiveVerbs)
+	hasIOwe := hasAnyVerb(all, iOweVerbs)
+	hasClaimFirst := hasAnyVerb(all, claimFirst)
 
-	// R3: «X برام … گرفت/خرید/حساب کرد» → I owe X.
-	if idx, ok := indexOfMember(toks, m); ok {
-		for j := idx + 1; j < len(toks); j++ {
-			if toks[j].kind == tkPrepFor && j+1 < len(toks) &&
-				isSelfTok(toks[j+1], senderIdx) && hasVerbAfter(toks, j, theyBoughtVerbs) {
-				return dirIOwe
+	// A. «به X … بدهکارم», «بدهیم به X», «باید به X … بدم» → I owe X.
+	if hasIOwe && hasPrepObject(w, tkPrepTo, m) {
+		set(dirIOwe)
+	}
+	// A'. «من به X …» → I owe X, unless a verb says money moved the other way
+	// («من به عرفان ۲۰۰ دادم» is a loan, not a debt).
+	if !hasGive && !hasReceive {
+		for i := 0; i+2 < len(w); i++ {
+			if isSelfTok(w[i], senderIdx) && w[i+1].kind == tkPrepTo &&
+				w[i+2].kind == tkMember && w[i+2].member == m {
+				set(dirIOwe)
 			}
 		}
 	}
-
-	// R4: «برای X … گرفتم/خریدم» → X owes me.
-	if hasPrepObject(toks, tkPrepFor, m) && hasAnyVerb(toks, iBoughtVerbs) {
-		return dirTheyOwe
+	// B. «از X … طلب دارم», «طلبم از X» → X owes me.
+	if hasClaimFirst && hasPrepObject(w, tkPrepFrom, m) {
+		set(dirTheyOwe)
 	}
-
-	// R5: «به X … دادم/قرض دادم» → X owes me.
-	if hasPrepObject(toks, tkPrepTo, m) && hasAnyVerb(toks, giveVerbs) {
-		return dirTheyOwe
+	// B'. «از X … گرفتم / قرض گرفتم» → I owe X.
+	if hasReceive && hasPrepObject(w, tkPrepFrom, m) {
+		set(dirIOwe)
 	}
-
-	// R6: «از X … گرفتم» → I owe X.
-	if hasPrepObject(toks, tkPrepFrom, m) && hasAnyVerb(toks, receiveVerbs) {
-		return dirIOwe
-	}
-
-	// R7: «X … بهم داد» / «X داد بهم» → I owe X.
-	if idx, ok := indexOfMember(toks, m); ok {
-		if hasDirToMe(toks) && hasVerbAfter(toks, idx, theyGaveVerbs) {
-			return dirIOwe
+	// C. «X برام … گرفت/خرید/حساب کرد/ریخت», «X … بهم داد», «X حساب کرد …
+	// برای من», «X پول … منو داد» → I owe X. The verb normally follows the
+	// member; with a single member in the window any order is unambiguous.
+	if span, ok := spanAfterMember(w, m); ok {
+		if singleMember(w, m) {
+			span = w // several members would restrict the verb to this member's own span
+		}
+		if hasMeMarker(w) && hasAnyVerb(span, theyActVerbs) {
+			set(dirIOwe)
+		}
+		// C'. «X ازم … طلب داره» → I owe X.
+		if hasAnyVerb(span, claimThird) && hasFromMe(w) {
+			set(dirIOwe)
 		}
 	}
-
-	// R8: any «به من» marker → X owes me.
-	if hasDirToMe(toks) {
-		return dirTheyOwe
+	// E. I paid on behalf of X → X owes me.
+	if hasPrepObject(w, tkPrepFor, m) && (hasAnyVerb(all, iBoughtVerbs) || hasGive) {
+		set(dirTheyOwe)
 	}
-	return dirNone
+	if hasPrepObject(w, tkPrepTo, m) && hasGive {
+		set(dirTheyOwe)
+	}
+	// E'. «پول … X رو … دادم» → X owes me.
+	if hasGive && memberFollowedByRa(w, m) {
+		set(dirTheyOwe)
+	}
+	// F. «X (باید) … بده» → X owes me.
+	if span, ok := spanAfterMember(w, m); ok && hasWordIn(span, "بده") && !hasIOwe {
+		set(dirTheyOwe)
+	}
+
+	switch len(verdicts) {
+	case 0:
+		// G. A bare «به من» marker: X owes me.
+		if hasDirToMe(w) && containsMember(w, m) {
+			return dirTheyOwe
+		}
+		return dirNone
+	case 1:
+		for k := range verdicts {
+			return k
+		}
+	}
+	return dirConflict
+}
+
+// spanAfterMember returns the tokens from the first mention of m up to (not
+// including) the next different member mention.
+func spanAfterMember(w []tok, m int) ([]tok, bool) {
+	for i, t := range w {
+		if t.kind == tkMember && t.member == m {
+			j := i + 1
+			for j < len(w) && !(w[j].kind == tkMember && w[j].member != m) {
+				j++
+			}
+			return w[i+1 : j], true
+		}
+	}
+	return nil, false
+}
+
+// singleMember reports that m is the only non-self member in the window.
+func singleMember(w []tok, m int) bool {
+	for _, t := range w {
+		if t.kind == tkMember && t.member != m {
+			return false
+		}
+	}
+	return true
+}
+
+// containsMember reports whether the window mentions member m.
+func containsMember(w []tok, m int) bool {
+	for _, t := range w {
+		if t.kind == tkMember && t.member == m {
+			return true
+		}
+	}
+	return false
+}
+
+// hasMeMarker reports a first-person object marker: «به من/بهم», «برای من»,
+// «از من», or «منو» («من» followed by the object marker «رو»).
+func hasMeMarker(w []tok) bool {
+	for i, t := range w {
+		switch {
+		case t.kind == tkDirToMe:
+			return true
+		case t.kind == tkSelf && i > 0 && (w[i-1].kind == tkPrepFor ||
+			w[i-1].kind == tkPrepFrom || w[i-1].kind == tkPrepTo):
+			return true
+		case t.kind == tkSelf && i+1 < len(w) && isRaWord(w[i+1].text):
+			return true
+		}
+	}
+	return false
+}
+
+// hasFromMe reports «ازم» («از من»).
+func hasFromMe(w []tok) bool {
+	for i := 0; i+1 < len(w); i++ {
+		if w[i].kind == tkPrepFrom && w[i+1].kind == tkSelf {
+			return true
+		}
+	}
+	return false
+}
+
+// memberFollowedByRa reports «X رو» / «X را».
+func memberFollowedByRa(w []tok, m int) bool {
+	for i := 0; i+1 < len(w); i++ {
+		if w[i].kind == tkMember && w[i].member == m && isRaWord(w[i+1].text) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRaWord(s string) bool { return s == "رو" || s == "را" }
+
+// hasWordIn reports whether any token in the window has exactly this text.
+func hasWordIn(w []tok, s string) bool {
+	for _, t := range w {
+		if t.text == s {
+			return true
+		}
+	}
+	return false
 }
 
 // hasDirToMe reports a «به من» marker anywhere in the stream.
@@ -151,16 +285,6 @@ func hasPrepObject(toks []tok, prep tokKind, m int) bool {
 	return false
 }
 
-// indexOfMember returns the first token index carrying the member.
-func indexOfMember(toks []tok, m int) (int, bool) {
-	for i, t := range toks {
-		if t.kind == tkMember && t.member == m {
-			return i, true
-		}
-	}
-	return 0, false
-}
-
 // hasAnyVerb reports whether any token text is in the given verb set.
 func hasAnyVerb(toks []tok, set map[string]bool) bool {
 	for _, t := range toks {
@@ -171,25 +295,15 @@ func hasAnyVerb(toks []tok, set map[string]bool) bool {
 	return false
 }
 
-// hasVerbAfter reports whether a verb from the set appears at or after i.
-func hasVerbAfter(toks []tok, i int, set map[string]bool) bool {
-	for j := i; j < len(toks); j++ {
-		if set[toks[j].text] {
-			return true
-		}
-	}
-	return false
-}
-
-// theyPaid reports E8: a member is the subject of a paid-for verb.
+// theyPaid reports E8: a member is the subject of a paid-for verb. The verb
+// may sit anywhere after the member as long as no other member intervenes, so
+// «عرفان ۹۰۰ هزار تومن شام حساب کرد» works like «عرفان ۹۰۰ شام حساب کرد».
 func theyPaid(toks []tok, senderIdx int, members *Members) (int, bool) {
 	for i := 0; i+1 < len(toks); i++ {
 		if toks[i].kind != tkMember || toks[i].member == senderIdx {
 			continue
 		}
-		// The verb must follow the member within a few tokens and must not
-		// belong to a different member's clause.
-		for j := i + 1; j < len(toks) && j <= i+3; j++ {
+		for j := i + 1; j < len(toks); j++ {
 			if toks[j].kind == tkMember {
 				break
 			}

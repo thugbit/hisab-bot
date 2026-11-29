@@ -1,68 +1,47 @@
-# حیساب بات — Hisab Bot
+# Hisab Bot
 
-A Telegram bot that settles shared expenses between three friends (علی، عرفان،
-ممد). You write one Persian sentence — «عرفان ۲۰۰ ناهار» — and get back a card to
-confirm.
+A Telegram bot that tracks shared expenses between friends from plain Persian messages.
 
-- **Stack:** Go 1.26, SQLite (`modernc.org/sqlite`, no CGO), long polling.
-- **Deployment:** one distroless image, no open ports, no webhook.
+## Configuration
 
-## What it does
+Copy `.env.example` to `.env` (`chmod 600 .env`) and set the required variables:
 
-- **Free-text parsing** — deterministic, rule-based Persian parser (no ML):
-  amounts, direction, splits, aliases with typo tolerance, Jalali-free input.
-- **Pair scoping** — every screen, notification and settlement shows only the
-  pairs you are part of. Button presses are re-validated on every use.
-- **One message per user** — menus are edited in place; the chat never fills up.
-- **Cards** — visible to all three, editable by the owner.
-- **تسویه** — «تسویه کردم» zeroes a pair and records a settlement row.
-- **Reminders & retention** — Friday 18:00 Tehran reminder, 60-day history and
-  log retention, both swept once a day after 04:00 Tehran.
+- `BOT_TOKEN` - Telegram bot token from @BotFather
+- `DOCKERHUB_USERNAME` - Docker Hub account that owns the `hisab-bot` image
 
-## Layout
+Optional (defaults are in `.env.example`): `DB_PATH`, `MEMBERS_FILE`, `LOG_PATH`,
+`HEARTBEAT_PATH`, `TZ`, `BARE_NUMBER_MULTIPLIER`, `BARE_NUMBER_THRESHOLD`,
+`MAX_AMOUNT`, `REMINDER_CRON`, `RETAIN_DAYS`, `RATE_PER_MIN`, `POLL_SECONDS`,
+`LOG_LEVEL`, `VERSION`, `GOMAXPROCS`.
 
-```
-cmd/hisab-bot/        entry point + healthcheck subcommand
-internal/parser/      deterministic Persian expense parser
-internal/bot/         menus, lifecycle, callbacks, notifications, scheduler
-internal/store/       SQLite: entries, balances, drafts, UI state, retention
-internal/telegram/    minimal Bot API client (net/http only)
-internal/money/       amount rules: bare numbers, ×1000, Persian digits
-internal/jalali/      Jalali date conversion for history
-internal/logx/        size- and age-bounded file logger (never stdout)
-manager.sh            server operations: start/stop/restart/status/doctor
-```
+Members (Telegram IDs, names, aliases, cards) go in `config/members.json`; start from
+`members.example.json`.
 
-## Development
+## Run
 
 ```bash
-go vet ./...
-go test -race ./...
-go run ./cmd/hisab-bot    # requires BOT_TOKEN
+docker compose up -d
 ```
 
-Configuration is read from the environment — see `.env.example`.
+## `hisab` manager
 
-## Deployment
+`sudo ./manager.sh install` sets up `/opt/hisab` and installs the `hisab` command.
 
-```bash
-cp .env.example .env && chmod 600 .env   # fill BOT_TOKEN
-cp members.example.json config/members.json && chmod 600 config/members.json
-./manager.sh start
+```
+hisab               interactive menu
+hisab install       set up /opt/hisab and install the hisab command
+hisab uninstall     stop and remove the command (--purge also deletes data; -y skips the prompt)
+hisab start         start the bot
+hisab stop          stop the bot
+hisab restart       recreate the container
+hisab status        container state, health and recent logs
+hisab logs          show logs (-f to follow, -n N for N lines)
+hisab update        pull the latest image and recreate the container
+hisab help          list commands
 ```
 
-CI builds and pushes the image on every push to `main` using the repository
-secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`. On the server:
+## Example message
 
-```bash
-./manager.sh pull     # fetch the new image and restart
-./manager.sh doctor   # env, members, disk, in-container healthcheck
-```
+> عرفان به من ۲۰۰ بستنی
 
-## Security notes
-
-- Allowlist enforced on every message **and** every button press.
-- The bot token and card numbers are never written to logs (full message text
-  only at `LOG_LEVEL=debug`).
-- Container runs as non-root, read-only root filesystem, `cpus: "0.5"`,
-  `mem_limit: 64m`, no published ports.
+Erfan owes you 200,000 toman for ice cream; the bot replies with a card to confirm.

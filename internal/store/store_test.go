@@ -459,3 +459,178 @@ func TestGroupRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// TestUpsertDoesNotOverwriteEditedCard: members.json only seeds a card while
+// the database has none, so a card the member corrected in the bot survives
+// every restart.
+func TestUpsertDoesNotOverwriteEditedCard(t *testing.T) {
+	s := newTestStore(t)
+
+	seed := Member{Key: "erfan", ChatID: 222, DisplayName: "عرفان",
+		Card: "6037991111111111", CardStatus: "needs_review", Aliases: []string{"اشک"}}
+	if err := s.UpsertMember(seed); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	m, _ := s.MemberByKey("erfan")
+	if m.Card != seed.Card || m.CardStatus != "needs_review" {
+		t.Fatalf("first upsert should seed the card: %+v", m)
+	}
+
+	if err := s.SetCard("erfan", "6037991234567893"); err != nil {
+		t.Fatalf("set card: %v", err)
+	}
+	m, _ = s.MemberByKey("erfan")
+	if m.Card != "6037991234567893" || m.CardStatus != "ok" {
+		t.Fatalf("SetCard should store the card and clear needs_review: %+v", m)
+	}
+
+	// A reboot re-reads members.json: identity may change, the card must not.
+	seed.DisplayName = "عرفان ج"
+	seed.ChatID = 999
+	if err := s.UpsertMember(seed); err != nil {
+		t.Fatalf("reseed: %v", err)
+	}
+	m, _ = s.MemberByKey("erfan")
+	if m.Card != "6037991234567893" || m.CardStatus != "ok" {
+		t.Fatalf("members.json overwrote the edited card: %+v", m)
+	}
+	if m.DisplayName != "عرفان ج" || m.ChatID != 999 {
+		t.Fatalf("identity fields should still follow members.json: %+v", m)
+	}
+
+	// A member without any card is seeded when the file finally has one.
+	if err := s.UpsertMember(Member{Key: "mamad", ChatID: 333, DisplayName: "ممد", CardStatus: "missing"}); err != nil {
+		t.Fatalf("mamad: %v", err)
+	}
+	if err := s.UpsertMember(Member{Key: "mamad", ChatID: 333, DisplayName: "ممد", Card: "6104330000000003"}); err != nil {
+		t.Fatalf("mamad reseed: %v", err)
+	}
+	if m, _ = s.MemberByKey("mamad"); m.Card != "6104330000000003" || m.CardStatus != "ok" {
+		t.Fatalf("empty card should be seeded from the file: %+v", m)
+	}
+
+	if err := s.SetCard("nobody", "1"); err != ErrNotFound {
+		t.Fatalf("SetCard unknown = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDeleteGroupIsCreatorOnlyAndAtomic(t *testing.T) {
+	s := newTestStore(t)
+	seedMembers(t, s)
+
+	gid, err := s.AddEntries([]Entry{
+		{Debtor: "mamad", Creditor: "ali", Amount: 100000, Reason: "کرایه", CreatedBy: "ali"},
+		{Debtor: "erfan", Creditor: "ali", Amount: 200000, Reason: "کرایه", CreatedBy: "ali"},
+	})
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	if _, err := s.DeleteGroup(gid, "erfan"); err != ErrForbidden {
+		t.Fatalf("other member delete = %v, want ErrForbidden", err)
+	}
+	if rows, _ := s.EntriesInGroup(gid); len(rows) != 2 {
+		t.Fatalf("forbidden delete removed rows: %d left", len(rows))
+	}
+
+	del, err := s.DeleteGroup(gid, "ali")
+	if err != nil || len(del) != 2 {
+		t.Fatalf("creator delete = %d (%v)", len(del), err)
+	}
+	if n, _ := s.NetBalance("ali", "erfan"); n != 0 {
+		t.Fatalf("net after undo = %d, want 0", n)
+	}
+	if _, err := s.DeleteGroup(gid, "ali"); err != ErrNotFound {
+		t.Fatalf("second delete = %v, want ErrNotFound", err)
+	}
+	if _, err := s.DeleteGroup("no-such-group", "ali"); err != ErrNotFound {
+		t.Fatalf("unknown group = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSettleExpected(t *testing.T) {
+	s := newTestStore(t)
+	seedMembers(t, s)
+	at := time.Now()
+
+	if _, err := s.AddEntries([]Entry{
+		{Debtor: "erfan", Creditor: "ali", Amount: 500000, CreatedBy: "ali"},
+		{Debtor: "ali", Creditor: "mamad", Amount: 70000, CreatedBy: "ali"},
+	}); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	// A stale expectation settles nothing at all, for any pair.
+	_, _, err := s.SettleExpected("ali", map[string]int64{"erfan": -500000, "mamad": 1}, at)
+	if err != ErrNetChanged {
+		t.Fatalf("stale settle = %v, want ErrNetChanged", err)
+	}
+	if n, _ := s.NetBalance("ali", "erfan"); n != -500000 {
+		t.Fatalf("a failed settle changed erfan's net to %d", n)
+	}
+
+	gid, settled, err := s.SettleExpected("ali", map[string]int64{"erfan": -500000, "mamad": 70000}, at)
+	if err != nil || gid == "" || len(settled) != 2 {
+		t.Fatalf("settle = %q %v (%v)", gid, settled, err)
+	}
+	for _, other := range []string{"erfan", "mamad"} {
+		if n, _ := s.NetBalance("ali", other); n != 0 {
+			t.Fatalf("net with %s = %d, want 0", other, n)
+		}
+	}
+	rows, _ := s.EntriesInGroup(gid)
+	if len(rows) != 2 || rows[0].Reason != SettleReason {
+		t.Fatalf("settlement group = %+v", rows)
+	}
+
+	// One undo reverts the whole confirmation.
+	if _, err := s.DeleteGroup(gid, "ali"); err != nil {
+		t.Fatalf("undo settle: %v", err)
+	}
+	if n, _ := s.NetBalance("ali", "erfan"); n != -500000 {
+		t.Fatalf("net after undo = %d, want -500000", n)
+	}
+
+	if _, _, err := s.SettleExpected("ali", map[string]int64{"erfan": 0}, at); err != ErrNotFound {
+		t.Fatalf("nothing to settle = %v, want ErrNotFound", err)
+	}
+}
+
+func TestHistoryBetweenAndCarry(t *testing.T) {
+	s := newTestStore(t)
+	seedMembers(t, s)
+
+	old := time.Now().Add(-100 * 24 * time.Hour)
+	for _, e := range []Entry{
+		{Debtor: "erfan", Creditor: "ali", Amount: 1000, CreatedBy: "ali", CreatedAt: old},
+		{Debtor: "erfan", Creditor: "ali", Amount: 2000, CreatedBy: "ali"},
+		{Debtor: "ali", Creditor: "erfan", Amount: 500, CreatedBy: "erfan"},
+		{Debtor: "mamad", Creditor: "ali", Amount: 9000, CreatedBy: "ali"},
+		{Debtor: "mamad", Creditor: "erfan", Amount: 7000, CreatedBy: "erfan"},
+	} {
+		if _, err := s.AddEntries([]Entry{e}); err != nil {
+			t.Fatalf("add: %v", err)
+		}
+	}
+
+	h, err := s.HistoryBetween("ali", "erfan", 10)
+	if err != nil || len(h) != 3 {
+		t.Fatalf("between = %d (%v), want 3", len(h), err)
+	}
+	for _, e := range h {
+		if e.Debtor == "mamad" || e.Creditor == "mamad" {
+			t.Fatalf("third member leaked into the pair history: %+v", e)
+		}
+	}
+
+	if _, err := s.Retain(time.Now().Add(-60 * 24 * time.Hour)); err != nil {
+		t.Fatalf("retain: %v", err)
+	}
+	carry, err := s.PairCarry("erfan", "ali")
+	if err != nil || carry != 1000 {
+		t.Fatalf("carry = %d (%v), want 1000 (erfan owes ali)", carry, err)
+	}
+	if c, _ := s.PairCarry("ali", "erfan"); c != -1000 {
+		t.Fatalf("reverse carry = %d, want -1000", c)
+	}
+}

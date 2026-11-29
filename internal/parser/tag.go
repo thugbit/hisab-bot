@@ -43,9 +43,36 @@ func expandAttached(toks []tok, members *Members) []tok {
 			}
 			continue
 		}
+		// A number word glued to the conjunction: «سیصدو پنجاه» → «سیصد و پنجاه».
+		if base, ok := splitNumberConj(t.text); ok {
+			nt := t
+			nt.text = base
+			nt.kind = tkWord
+			nt.member = -1
+			out = append(out, nt)
+			ct := t
+			ct.text = "و"
+			ct.kind = tkConj
+			ct.member = -1
+			out = append(out, ct)
+			continue
+		}
 		out = append(out, t)
 	}
 	return out
+}
+
+// splitNumberConj detects «<number word>و» written as one word.
+func splitNumberConj(w string) (string, bool) {
+	runes := []rune(w)
+	if len(runes) < 3 || runes[len(runes)-1] != 'و' {
+		return "", false
+	}
+	base := string(runes[:len(runes)-1])
+	if money.IsNumberWord(base) {
+		return base, true
+	}
+	return "", false
 }
 
 // nameSuffixes are the possessive/conjunction endings stripped from an
@@ -125,6 +152,18 @@ var phraseKinds = map[string]tokKind{
 	"حسابکردم":          tkVerb,
 	"حساب کرد":          tkVerb,
 	"حسابکرد":           tkVerb,
+	"خرج کرد":           tkVerb,
+	"خرجکرد":            tkVerb,
+	"طلب دارد":          tkVerb,
+	"طلب داری":          tkVerb,
+	"هر کدوم":           tkPerPerson,
+	"هر کدام":           tkPerPerson,
+	"همه ش":             tkExclude,
+	"همهش":              tkExclude,
+	"بدهی مو":           tkSettlePhrase,
+	"طلب مو":            tkSettlePhrase,
+	"بدهی شو":           tkSettlePhrase,
+	"طلب شو":            tkSettlePhrase,
 	"قرض دادم":          tkVerb,
 	"قرضدادم":           tkVerb,
 	"قرض گرفتم":         tkVerb,
@@ -149,7 +188,7 @@ func mergePhrases(toks []tok) []tok {
 	for i < len(toks) {
 		matched := false
 		// Longest-first: try 3 tokens, then 2.
-		for n := 3; n >= 2 && !matched; n-- {
+		for n := 4; n >= 2 && !matched; n-- {
 			if i+n > len(toks) {
 				continue
 			}
@@ -253,6 +292,9 @@ func tag(toks []tok, members *Members, senderIdx int) []tok {
 			verbOwe[w] || verbExpense[w]:
 			t.kind = tkVerb
 
+		case w == "صفر":
+			t.kind = tkNumber
+			t.text = "0"
 		case money.IsNumberWord(w):
 			t.kind = tkNumber
 		case money.IsUnitWord(w):

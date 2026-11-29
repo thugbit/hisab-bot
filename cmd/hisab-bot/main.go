@@ -1,8 +1,10 @@
 // Command hisab-bot runs the Hisab Bot: a long-polling Telegram bot backed
 // by SQLite. It has two modes:
 //
-//	hisab-bot            run the bot (the default)
+//	hisab-bot              run the bot (the default)
 //	hisab-bot healthcheck  exit 0 when the running process is alive
+//	hisab-bot announce     one-shot: wipe each member's chat and post the
+//	                       v3 announcement (stop the regular bot first)
 //
 // The healthcheck deliberately touches no network: a container must not be
 // restarted because of a Telegram outage.
@@ -33,7 +35,7 @@ func main() {
 			fmt.Println(version)
 			return
 		case "help", "-h", "--help":
-			fmt.Println("usage: hisab-bot [healthcheck|version|help]")
+			fmt.Println("usage: hisab-bot [healthcheck|announce|version|help]")
 			return
 		default:
 			fmt.Fprintln(os.Stderr, "hisab-bot: unknown command:", os.Args[1])
@@ -77,6 +79,29 @@ func run() error {
 		return err
 	}
 	b.Log().Info("bot stopped")
+	return nil
+}
+
+// announce is the `hisab-bot announce` one-shot. It shares the bot's
+// configuration (token, database, members file) but never polls, so it must be
+// run while the regular bot container is stopped.
+func announce() error {
+	cfg, err := bot.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	b, err := bot.New(cfg)
+	if err != nil {
+		return err
+	}
+	defer b.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := b.Announce(ctx); err != nil {
+		return err
+	}
+	fmt.Println("announcement sent to every member")
 	return nil
 }
 

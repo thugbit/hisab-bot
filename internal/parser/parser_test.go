@@ -72,17 +72,20 @@ var goldenCorpus = []goldenRow{
 		[]Line{line("erfan", "ali", 200000, "بستنی")}, nil, false},
 
 	// ---- §8.6 multi-segment ----
-	{"T15", "ali", "ممد ۱۰۰ و عرفان ۲۰۰", Understood, "", 0, nil, 0, 0,
+	// Two segments with no direction marker anywhere: never guess (§8.6/§8.9).
+	{"T15", "ali", "ممد ۱۰۰ و عرفان ۲۰۰", Unintelligible, ReasonAmbiguous, 0, nil, 0, 0, nil, nil, false},
+	{"T16", "ali", "ممد ۱۰۰ کرایه و عرفان ۲۰۰ ناهار", Unintelligible, ReasonAmbiguous, 0, nil, 0, 0, nil, nil, false},
+	{"T15b", "ali", "ممد ۱۰۰ و عرفان ۲۰۰ به من", Understood, "", 0, nil, 0, 0,
 		[]Line{
 			line("mamad", "ali", 100000, "—"),
 			line("erfan", "ali", 200000, "—"),
 		}, nil, false},
-	{"T16", "ali", "ممد ۱۰۰ کرایه و عرفان ۲۰۰ ناهار", Understood, "", 0, nil, 0, 0,
+	{"T16b", "ali", "ممد ۱۰۰ کرایه و عرفان ۲۰۰ ناهار به من", Understood, "", 0, nil, 0, 0,
 		[]Line{
 			line("mamad", "ali", 100000, "کرایه"),
 			line("erfan", "ali", 200000, "ناهار"),
 		}, nil, false},
-	{"T17", "ali", "ممد ۱۲۰ و ۵۰۰", Unintelligible, ReasonAmbiguous, 0, nil, 0, 0, nil, nil, false},
+	{"T17", "ali", "ممد ۱۲۰ و ۵۰۰", Unintelligible, ReasonMultipleAmounts, 0, nil, 0, 0, nil, nil, false},
 
 	// ---- §8.3 expense and split rules ----
 	{"T18", "ali", "شب ۹۰۰ بین همه", Understood, "", 0, nil, 0, 0,
@@ -112,7 +115,7 @@ var goldenCorpus = []goldenRow{
 			line("mamad", "ali", 200000, "—"),
 			line("erfan", "ali", 200000, "—"),
 		}, nil, false},
-	{"T24", "ali", "ممد ۳۰۰ نفری ۱۰۰", Unintelligible, ReasonAmbiguous, 0, nil, 0, 0, nil, nil, false},
+	{"T24", "ali", "ممد ۳۰۰ نفری ۱۰۰", Unintelligible, ReasonTotalMismatch, 0, nil, 0, 0, nil, nil, false},
 
 	// ---- E8: someone else paid ----
 	{"T25", "ali", "ممد حساب کرد ۹۰۰ بین همه", Understood, "", 0, nil, 0, 0,

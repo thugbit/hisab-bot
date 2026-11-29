@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -19,21 +20,38 @@ func (s *Store) NetBalance(a, b string) (int64, error) {
 	return s.netBalance(a, b)
 }
 
-func (s *Store) netBalance(a, b string) (int64, error) {
-	if a == b {
-		return 0, nil
-	}
+// rowQuerier is what *sql.DB and *sql.Tx share, so the same balance maths can
+// run inside or outside a transaction.
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func (s *Store) netBalance(a, b string) (int64, error) { return netOf(s.db, a, b) }
+
+// carryOf is the folded-history part of net(a,b): positive means a owes b.
+func carryOf(q rowQuerier, a, b string) (int64, error) {
 	var carry int64
-	if err := s.db.QueryRow(
+	if err := q.QueryRow(
 		`SELECT COALESCE(SUM(CASE WHEN debtor = ? THEN carry ELSE -carry END), 0)
 		   FROM pair_carry WHERE (debtor = ? AND creditor = ?) OR (debtor = ? AND creditor = ?)`,
 		a, a, b, b, a,
 	).Scan(&carry); err != nil {
 		return 0, fmt.Errorf("store: carry: %w", err)
 	}
+	return carry, nil
+}
+
+func netOf(q rowQuerier, a, b string) (int64, error) {
+	if a == b {
+		return 0, nil
+	}
+	carry, err := carryOf(q, a, b)
+	if err != nil {
+		return 0, err
+	}
 
 	var net int64
-	if err := s.db.QueryRow(
+	if err := q.QueryRow(
 		`SELECT COALESCE(SUM(CASE WHEN debtor = ? THEN amount ELSE -amount END), 0)
 		   FROM entries WHERE (debtor = ? AND creditor = ?) OR (debtor = ? AND creditor = ?)`,
 		a, a, b, b, a,
@@ -41,6 +59,18 @@ func (s *Store) netBalance(a, b string) (int64, error) {
 		return 0, fmt.Errorf("store: entries: %w", err)
 	}
 	return carry + net, nil
+}
+
+// PairCarry reports the part of net(a,b) that retention folded out of the
+// entry list: positive means a owes b. It is what the history screen shows as
+// «مانده از قبل».
+func (s *Store) PairCarry(a, b string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a == b {
+		return 0, nil
+	}
+	return carryOf(s.db, a, b)
 }
 
 // PairBalances returns every non-zero pair involving me. Each unordered pair
@@ -123,13 +153,71 @@ func (s *Store) Settle(me, other string, at time.Time) (int64, error) {
 	}
 	_, err = s.db.Exec(`
 INSERT INTO entries (group_id, debtor, creditor, amount, reason, created_by, created_at)
-VALUES (?, ?, ?, ?, 'تسویه', ?, ?)`,
-		newID(), debtor, creditor, amount, me, at.Unix())
+VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		newID(), debtor, creditor, amount, SettleReason, me, at.Unix())
 	if err != nil {
 		return 0, fmt.Errorf("store: settle: %w", err)
 	}
 	return amount, nil
 }
+
+// ErrNetChanged is returned by SettleExpected when a pair's net is no longer
+// the amount the user was shown: they confirmed one number, so they must not
+// silently settle another.
+var ErrNetChanged = errors.New("store: net changed since it was shown")
+
+// SettleExpected settles several pairs of me in ONE transaction under ONE
+// group id, so a single undo reverts the whole confirmation. expected maps the
+// other member to the signed net the user saw (positive: me owes other). If
+// any pair's current net differs, nothing is written and ErrNetChanged is
+// returned. Pairs with an expected net of zero are skipped. The result maps
+// each settled member to the signed net that was zeroed.
+func (s *Store) SettleExpected(me string, expected map[string]int64, at time.Time) (string, map[string]int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	groupID := newID()
+	settled := map[string]int64{}
+	err := s.withTx(func(tx *sql.Tx) error {
+		for other, want := range expected {
+			if want == 0 || other == me {
+				continue
+			}
+			n, err := netOf(tx, me, other)
+			if err != nil {
+				return err
+			}
+			if n != want {
+				return ErrNetChanged
+			}
+			amount := n
+			debtor, creditor := other, me
+			if amount < 0 {
+				amount = -amount
+				debtor, creditor = me, other
+			}
+			if _, err := tx.Exec(`
+INSERT INTO entries (group_id, debtor, creditor, amount, reason, created_by, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				groupID, debtor, creditor, amount, SettleReason, me, at.Unix()); err != nil {
+				return fmt.Errorf("store: settle: %w", err)
+			}
+			settled[other] = n
+		}
+		if len(settled) == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	return groupID, settled, nil
+}
+
+// SettleReason is the reason text stamped on settlement entries; the history
+// screen recognises settlements by it.
+const SettleReason = "تسویه"
 
 // addCarry applies a signed adjustment to an ordered carry row.
 func addCarry(tx *sql.Tx, debtor, creditor string, delta int64) error {
