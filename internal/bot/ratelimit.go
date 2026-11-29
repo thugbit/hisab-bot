@@ -57,11 +57,5 @@ func (l *limiter) shouldWarn(key int64, now time.Time) bool {
 	return true
 }
 
-// forget drops a key's history. Called after a long idle stretch so the map
-// cannot grow with every id the bot has ever seen.
-func (l *limiter) forget(key int64) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.hits, key)
-	delete(l.lastOK, key)
-}
+// Keys are chat ids of whitelisted members, so the map holds at most three
+// entries for the whole life of the process: there is nothing to evict.

@@ -379,6 +379,36 @@ func TestHistoryForIsPairScoped(t *testing.T) {
 	}
 }
 
+// TestMemberCreatedAtIsReal: a zero time.Time reports Unix() == -62135596800
+// (year 1), so the "unset" test must look at IsZero rather than at the value.
+// Rows already stamped with a pre-1970 date are healed on the next upsert.
+func TestMemberCreatedAtIsReal(t *testing.T) {
+	s := newTestStore(t)
+	seedMembers(t, s)
+
+	ali, err := s.MemberByKey("ali")
+	if err != nil || ali == nil {
+		t.Fatalf("by key: %v %v", ali, err)
+	}
+	if !ali.CreatedAt.After(time.Unix(0, 0)) {
+		t.Fatalf("created_at = %s, want a real date", ali.CreatedAt)
+	}
+
+	// Simulate a row written by the old code, then let an upsert heal it.
+	if _, err := s.db.Exec(`UPDATE members SET created_at = -62135596800 WHERE key = 'ali'`); err != nil {
+		t.Fatalf("break row: %v", err)
+	}
+	if err := s.UpsertMember(Member{Key: "ali", ChatID: 111, DisplayName: "علی"}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if ali, err = s.MemberByKey("ali"); err != nil || ali == nil {
+		t.Fatalf("re-read: %v %v", ali, err)
+	}
+	if !ali.CreatedAt.After(time.Unix(0, 0)) {
+		t.Fatalf("created_at was not healed: %s", ali.CreatedAt)
+	}
+}
+
 func TestHistoryOrderAndLimit(t *testing.T) {
 	s := newTestStore(t)
 	seedMembers(t, s)

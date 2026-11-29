@@ -22,9 +22,11 @@ func (s *Store) UpsertMember(m Member) error {
 	if status == "" {
 		status = "ok"
 	}
-	created := m.CreatedAt.Unix()
-	if created == 0 {
-		created = nowSec()
+	// A zero time.Time has Unix() == -62135596800, not 0, so the old
+	// "is it unset?" test never fired and members were stamped with year 1.
+	created := nowSec()
+	if !m.CreatedAt.IsZero() {
+		created = m.CreatedAt.Unix()
 	}
 	_, err = s.db.Exec(`
 INSERT INTO members (key, chat_id, display_name, card, card_status, aliases, created_at)
@@ -34,7 +36,9 @@ ON CONFLICT(key) DO UPDATE SET
   display_name=excluded.display_name,
   card=excluded.card,
   card_status=excluded.card_status,
-  aliases=excluded.aliases`,
+  aliases=excluded.aliases,
+  created_at = CASE WHEN members.created_at < 0 THEN excluded.created_at
+                    ELSE members.created_at END`,
 		m.Key, m.ChatID, m.DisplayName, m.Card, status, string(aliases), created)
 	if err != nil {
 		return fmt.Errorf("store: upsert member: %w", err)
