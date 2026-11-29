@@ -80,3 +80,27 @@ func TestRotationAndPrune(t *testing.T) {
 		t.Fatal("active log disappeared")
 	}
 }
+
+func TestRotateWaitsADay(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hisab.log")
+	w, err := NewWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if _, err := w.Write([]byte("boot line\n")); err != nil {
+		t.Fatal(err)
+	}
+	w.Rotate() // fresh file: a restart must not rotate it away
+	if b, _ := os.ReadFile(path); string(b) != "boot line\n" {
+		t.Fatalf("rotated too early, live file = %q", b)
+	}
+	w.mu.Lock()
+	w.since = time.Now().Add(-24 * time.Hour)
+	w.mu.Unlock()
+	w.Rotate()
+	if b, _ := os.ReadFile(path); len(b) != 0 {
+		t.Fatalf("day-old file was not rotated, live file = %q", b)
+	}
+}

@@ -26,6 +26,7 @@ type Writer struct {
 	maxBytes int64
 	maxFiles int
 	maxAge   time.Duration
+	since    time.Time // when the active file was opened
 }
 
 // NewWriter opens (creating if needed) the log file at path.
@@ -61,6 +62,7 @@ func (w *Writer) open() error {
 		return err
 	}
 	w.f = f
+	w.since = time.Now()
 	return nil
 }
 
@@ -80,11 +82,15 @@ func (w *Writer) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Rotate forces a rotation (called periodically so logs do not span forever
-// even when quiet).
+// Rotate starts a new file once the active one has been open for about a
+// day (called by the daily sweep so quiet logs still age out). A restart
+// does not rotate, so boot lines stay in the live file `hisab logs` reads.
 func (w *Writer) Rotate() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if time.Since(w.since) < 23*time.Hour {
+		return
+	}
 	if st, err := os.Stat(w.path); err == nil && st.Size() > 0 {
 		_ = w.rotateLocked()
 	}
