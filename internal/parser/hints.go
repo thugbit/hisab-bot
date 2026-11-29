@@ -1,5 +1,10 @@
 package parser
 
+import (
+	"strings"
+	"unicode"
+)
+
 // Persian hint lines for unintelligible results (§8.9). Each is ONE short,
 // specific line: the bot layer adds the «🤔 متوجه نشدم» header and the
 // example sentence around it, so a hint must not repeat either.
@@ -24,3 +29,26 @@ const (
 	hintNoDirection     = "مشخص نیست کی به کی بدهکاره؛ «به من» یا «بدهکارم» رو اضافه کن"
 	hintNoAccess        = "⛔️ دسترسی نداری" // non-whitelisted sender (§3.1)
 )
+
+// unknownNameHint echoes the user's word safely: first whitespace-separated
+// field only, printable runes only, so the hint always stays one clean line.
+func unknownNameHint(name string) string {
+	clean := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, name)
+	if f := strings.Fields(clean); len(f) > 0 {
+		clean = f[0]
+	} else {
+		clean = ""
+	}
+	if clean == "" {
+		return strings.TrimSuffix(hintUnknownName, ": ")
+	}
+	return hintUnknownName + clean
+}

@@ -38,7 +38,7 @@ func resolve(toks []tok, amounts []amountOcc, perPersonIdx int,
 	// «عرفان و سارا …»: an unknown name inside a list must not be silently
 	// dropped from the debt (§8.9).
 	if name, ok := unknownInList(toks, raw); ok {
-		return unintelligible(ReasonUnknownName, hintUnknownName+name)
+		return unintelligible(ReasonUnknownName, unknownNameHint(name))
 	}
 
 	// No amount at all: settle was already tried by the caller.
@@ -48,7 +48,7 @@ func resolve(toks []tok, amounts []amountOcc, perPersonIdx int,
 				return unintelligible(ReasonSelfDebt, hintSelfDebt)
 			}
 			if name, ok := unknownCandidate(toks, raw, true); ok {
-				return unintelligible(ReasonUnknownName, hintUnknownName+name)
+				return unintelligible(ReasonUnknownName, unknownNameHint(name))
 			}
 			// No amount, no person, no debt wording: chit-chat.
 			return unintelligible(ReasonGreeting, hintGreeting)
@@ -149,7 +149,7 @@ func resolveSingle(toks []tok, a amountOcc, mentions []int, selfMentioned bool,
 			return unintelligible(ReasonSelfDebt, hintSelfDebt)
 		}
 		if name, ok := unknownCandidate(toks, raw, false); ok {
-			return unintelligible(ReasonUnknownName, hintUnknownName+name)
+			return unintelligible(ReasonUnknownName, unknownNameHint(name))
 		}
 		return unintelligible(ReasonMissingPerson, hintMissingPerson)
 	}
