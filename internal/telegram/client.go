@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -53,13 +54,16 @@ func (c *Client) do(ctx context.Context, method string, payload any, out any) er
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/"+method, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build %s: %w", method, err)
+		return fmt.Errorf("build %s: %s", method, c.redact(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s: %w", method, err)
+		// Transport errors embed the whole request URL, which starts with
+		// .../bot<TOKEN>/. Every error this package returns is logged by the
+		// caller, so the token has to go before it leaves this function.
+		return fmt.Errorf("%s: %s", method, c.redact(err))
 	}
 	defer resp.Body.Close()
 
@@ -76,6 +80,19 @@ func (c *Client) do(ctx context.Context, method string, payload any, out any) er
 		}
 	}
 	return nil
+}
+
+// redact strips the bot token out of an error string. It degrades the error
+// to a plain one (no %w wrapping) — the token is worth more than the chain.
+func (c *Client) redact(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := err.Error()
+	if c.token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, c.token, "***")
 }
 
 // GetMe validates the token and identifies the bot.
