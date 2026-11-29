@@ -1,0 +1,29 @@
+services:
+  hisab-bot:
+    image: ${DOCKERHUB_USERNAME}/hisab-bot:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: Asia/Tehran
+      GOMAXPROCS: "1"
+      DB_PATH: /data/hisab.db
+      MEMBERS_FILE: /config/members.json
+    volumes:
+      - ./data:/data
+      - ./config:/config:ro
+    cpus: "0.5"
+    mem_limit: 64m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+    # No ports: the bot uses long polling.
+    # No healthcheck: the image HEALTHCHECK in the Dockerfile covers it.

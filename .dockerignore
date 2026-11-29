@@ -1,0 +1,20 @@
+# VCS and CI metadata
+.git
+.github
+
+# Runtime data and local state
+data
+dist
+*.db*
+*.log
+.env
+members.json
+
+# Documentation and local helper scripts
+README.md
+deploy.sh
+hisabbot.service
+manager.sh
+
+# Tests are not needed to build the binary
+*_test.go

@@ -1,0 +1,28 @@
+{
+  "members": [
+    {
+      "key": "ali",
+      "telegram_id": 1000000001,
+      "display_name": "علی",
+      "aliases": ["علی", "میگر", "پشمک"],
+      "card_number": "6037700000000000",
+      "card_needs_review": false
+    },
+    {
+      "key": "erfan",
+      "telegram_id": 1000000002,
+      "display_name": "عرفان",
+      "aliases": ["عرفان", "اشک"],
+      "card_number": "6037701111111111",
+      "card_needs_review": false
+    },
+    {
+      "key": "mamad",
+      "telegram_id": 1000000003,
+      "display_name": "ممد",
+      "aliases": ["ممد", "پمد", "محمد", "مد"],
+      "card_number": "5029080000000000",
+      "card_needs_review": false
+    }
+  ]
+}
